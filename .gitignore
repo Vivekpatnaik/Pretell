@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+apps/web/.next/
+apps/web/out/
+.pnp
+.pnp.js
+
+# Python
+services/engine/.venv/
+*.egg-info/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# TypeScript / Next.js build info
+*.tsbuildinfo
+.turbo/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Databases / Local state
+*.db
+*.sqlite3
+.paper_state.json
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db

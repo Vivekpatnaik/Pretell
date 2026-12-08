@@ -1,0 +1,41 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(html.dark, html.dark *));
+
+:root,
+html,
+html.light {
+  color-scheme: light only;
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --surface-alt: #f1f5f9;
+  --border: #e2e8f0;
+  --muted: #f1f5f9;
+  --muted-foreground: #475569;
+  --accent: #059669;
+  --danger: #dc2626;
+  --warning: #d97706;
+}
+
+html.dark {
+  color-scheme: dark;
+  --background: #090b10;
+  --foreground: #f4f4f5;
+  --card: #11141d;
+  --card-foreground: #f4f4f5;
+  --surface-alt: #0c0f17;
+  --border: #232836;
+  --muted: #1b202d;
+  --muted-foreground: #9ca3af;
+  --accent: #10b981;
+  --danger: #ef4444;
+  --warning: #f59e0b;
+}
+
+html,
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}

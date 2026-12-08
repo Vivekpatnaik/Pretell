@@ -1,0 +1,1088 @@
+export type AssetClass =
+  | "equity"
+  | "etf"
+  | "forex"
+  | "crypto"
+  | "future"
+  | "option"
+  | "bond";
+
+export interface CountryOption {
+  code: string;
+  name: string;
+  exchanges: string;
+}
+
+export interface DirectoryResponse {
+  country: string;
+  total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+  source: string;
+  instruments: Instrument[];
+  initial_quotes: QuoteResponse[];
+}
+
+export interface Instrument {
+  canonical_symbol: string;
+  name: string;
+  asset_class: AssetClass;
+  exchange: string;
+  currency: string;
+  lot_size: number;
+  tick_size: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface OHLCVBar {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface CurrencyContext {
+  instrument_currency: string;
+  instrument_symbol: string;
+  instrument_currency_name: string;
+  account_currency: string;
+  account_symbol: string;
+  fx_available: boolean;
+  fx_source: string;
+  fx_as_of: string | null;
+  rate_inst_to_account: number | null;
+  rate_account_to_inst: number | null;
+  rate_inst_to_usd: number | null;
+  rate_inst_to_inr: number | null;
+  pair_label: string;
+}
+
+export interface FxRatesSnapshot {
+  available: boolean;
+  base: string;
+  source: string;
+  as_of: string;
+  rates_per_usd: Record<string, number>;
+  inr_per_usd: number | null;
+  currencies: Record<string, { code: string; symbol: string; name: string; decimals: number }>;
+}
+
+export interface MarketMoodInfo {
+  available: boolean;
+  country?: string;
+  symbol?: string;
+  name?: string;
+  price?: number | null;
+  currency?: string;
+  change_pct?: number | null;
+  mood: "RISK_ON" | "NEUTRAL" | "RISK_OFF";
+  label: string;
+  guidance?: string;
+}
+
+export interface MTFConfluenceItem {
+  timeframe: string;
+  label: string;
+  verdict_label: string;
+  stance: "BUY" | "SELL" | "HOLD";
+  score: number;
+  trend_regime: string;
+}
+
+export interface MTFConfluenceSummary {
+  timeframes: MTFConfluenceItem[];
+  buy_count: number;
+  sell_count: number;
+  total_checked: number;
+  aligned_direction: "BUY" | "SELL" | "HOLD";
+  alignment_summary: string;
+}
+
+export interface PreTradeChecklist {
+  clarity_score: number;
+  passes: number;
+  total_checks: number;
+  summary: string;
+  items: Array<{
+    id: string;
+    status: "pass" | "warn" | "fail";
+    title: string;
+    detail: string;
+  }>;
+}
+
+export interface HistoricalProofInfo {
+  available: boolean;
+  reason?: string;
+  strategy?: string;
+  bars_tested?: number;
+  closed_trades?: number;
+  win_rate_pct?: number;
+  total_return_pct?: number;
+  sharpe_ratio?: number;
+  max_drawdown_pct?: number;
+}
+
+export interface HeldPositionAdvice {
+  canonical_symbol: string;
+  quantity?: number;
+  current_price?: number;
+  unrealized_pnl?: number;
+  unrealized_pnl_pct?: number;
+  confluence_score?: number;
+  recommendation: string;
+  urgency: "default" | "warning" | "danger" | "neutral";
+  suggested_trailing_sl?: number | null;
+  reason: string;
+}
+
+export interface MarketSessionStatus {
+  exchange: string;
+  timezone: string;
+  is_open: boolean;
+  session_state: "OPEN" | "PRE_MARKET" | "AFTER_HOURS" | "CLOSED" | "LIVE_24_7";
+  session_label: string;
+  trading_hours: string;
+  exchange_time: string;
+  ist_time: string;
+  utc_time_iso: string;
+  utc_epoch_ms?: number;
+  clock_source?: string;
+}
+
+export interface MarketSeriesResponse {
+  canonical_symbol: string;
+  timeframe: string;
+  source: string;
+  status: "ok" | "delayed" | "rate_limited" | "unavailable" | "unsupported";
+  is_delayed: boolean;
+  delay_note: string;
+  as_of: string;
+  bars: OHLCVBar[];
+  error_detail?: string | null;
+}
+
+export interface QuoteResponse {
+  canonical_symbol: string;
+  asset_class: AssetClass;
+  currency: string;
+  source: string;
+  status: "ok" | "delayed" | "rate_limited" | "unavailable" | "unsupported";
+  is_delayed: boolean;
+  price: number | null;
+  open_price?: number | null;
+  day_high?: number | null;
+  day_low?: number | null;
+  prev_close?: number | null;
+  change_pct: number | null;
+  volume: number | null;
+  as_of: string | null;
+  error_detail?: string | null;
+}
+
+export interface IndicatorPoint {
+  time: number;
+  value: number;
+}
+
+export interface SignalMarker {
+  time: number;
+  side: "BUY" | "SELL";
+  price: number;
+  label: string;
+  strength?: "strong" | "normal";
+}
+
+export interface IndicatorScoreItem {
+  name: string;
+  category: string;
+  value: string;
+  signal: "Bullish" | "Bearish" | "Neutral";
+  explanation: string;
+}
+
+export interface IndicatorsResponse {
+  canonical_symbol: string;
+  available: boolean;
+  reason?: string;
+  snapshot: {
+    last_close?: number | null;
+    ema9?: number | null;
+    ema20?: number | null;
+    ema50?: number | null;
+    ema100?: number | null;
+    ema200?: number | null;
+    hma20?: number | null;
+    wma20?: number | null;
+    dema20?: number | null;
+    tema20?: number | null;
+    sma20?: number | null;
+    sma50?: number | null;
+    sma200?: number | null;
+    alligator_jaw?: number | null;
+    alligator_teeth?: number | null;
+    alligator_lips?: number | null;
+    camarilla_h3?: number | null;
+    camarilla_h4?: number | null;
+    camarilla_l3?: number | null;
+    camarilla_l4?: number | null;
+    mom10?: number | null;
+    rvi10?: number | null;
+    chaikin_osc?: number | null;
+    dpo20?: number | null;
+    eom14?: number | null;
+    mass25?: number | null;
+    vol_osc?: number | null;
+    kst?: number | null;
+    coppock?: number | null;
+    bull_power?: number | null;
+    bear_power?: number | null;
+    hv20?: number | null;
+    stddev20?: number | null;
+    linreg_mid?: number | null;
+    linreg_upper?: number | null;
+    linreg_lower?: number | null;
+    chandelier_long?: number | null;
+    chandelier_short?: number | null;
+    vwap?: number | null;
+    supertrend?: number | null;
+    supertrend_dir?: number | null;
+    psar?: number | null;
+    psar_dir?: number | null;
+    ichimoku_tenkan?: number | null;
+    ichimoku_kijun?: number | null;
+    donchian_high?: number | null;
+    donchian_low?: number | null;
+    keltner_upper?: number | null;
+    keltner_lower?: number | null;
+    keltner_squeeze?: boolean;
+    rsi14?: number | null;
+    stoch_rsi_k?: number | null;
+    stoch_rsi_d?: number | null;
+    macd?: number | null;
+    macd_signal?: number | null;
+    macd_hist?: number | null;
+    stoch_k?: number | null;
+    stoch_d?: number | null;
+    cci20?: number | null;
+    willr14?: number | null;
+    adx14?: number | null;
+    plus_di?: number | null;
+    minus_di?: number | null;
+    aroon_up?: number | null;
+    aroon_down?: number | null;
+    vi_plus?: number | null;
+    vi_minus?: number | null;
+    chop14?: number | null;
+    zscore20?: number | null;
+    mfi14?: number | null;
+    obv_rising?: boolean;
+    ad_rising?: boolean;
+    roc12?: number | null;
+    ao?: number | null;
+    trix15?: number | null;
+    uo?: number | null;
+    cmf20?: number | null;
+    force13?: number | null;
+    bb_upper?: number | null;
+    bb_lower?: number | null;
+    atr14?: number | null;
+    atr_pct?: number | null;
+    volume_ratio_20?: number | null;
+    pivot?: number | null;
+    resistance_1?: number | null;
+    resistance_2?: number | null;
+    support_1?: number | null;
+    support_2?: number | null;
+    swing_high_20?: number | null;
+    swing_low_20?: number | null;
+    fib_382?: number | null;
+    fib_500?: number | null;
+    fib_618?: number | null;
+    trend_regime?: string;
+    market_state?: string;
+    hist_signal_count?: number;
+    hist_win_rate_pct?: number | null;
+    hist_profit_factor?: number | null;
+  };
+  interpretations?: {
+    rsi?: string;
+    macd?: string;
+    adx?: string;
+    stoch?: string;
+    volume?: string;
+    regime?: string;
+  };
+  scoreboard?: IndicatorScoreItem[];
+  overlays: {
+    ema9?: IndicatorPoint[];
+    ema20?: IndicatorPoint[];
+    ema50?: IndicatorPoint[];
+    ema100?: IndicatorPoint[];
+    ema200?: IndicatorPoint[];
+    hma20?: IndicatorPoint[];
+    wma20?: IndicatorPoint[];
+    dema20?: IndicatorPoint[];
+    tema20?: IndicatorPoint[];
+    sma20?: IndicatorPoint[];
+    sma50?: IndicatorPoint[];
+    sma200?: IndicatorPoint[];
+    alligator_jaw?: IndicatorPoint[];
+    alligator_teeth?: IndicatorPoint[];
+    alligator_lips?: IndicatorPoint[];
+    env_upper?: IndicatorPoint[];
+    env_lower?: IndicatorPoint[];
+    linreg_mid?: IndicatorPoint[];
+    linreg_upper?: IndicatorPoint[];
+    linreg_lower?: IndicatorPoint[];
+    chandelier_long?: IndicatorPoint[];
+    chandelier_short?: IndicatorPoint[];
+    vwap?: IndicatorPoint[];
+    supertrend?: IndicatorPoint[];
+    psar?: IndicatorPoint[];
+    bb_upper?: IndicatorPoint[];
+    bb_lower?: IndicatorPoint[];
+    keltner_upper?: IndicatorPoint[];
+    keltner_lower?: IndicatorPoint[];
+    ichimoku_tenkan?: IndicatorPoint[];
+    ichimoku_kijun?: IndicatorPoint[];
+    ichimoku_senkou_a?: IndicatorPoint[];
+    ichimoku_senkou_b?: IndicatorPoint[];
+    donchian_high?: IndicatorPoint[];
+    donchian_low?: IndicatorPoint[];
+  };
+  oscillators?: {
+    rsi14?: IndicatorPoint[];
+    stoch_rsi_k?: IndicatorPoint[];
+    stoch_rsi_d?: IndicatorPoint[];
+    macd_line?: IndicatorPoint[];
+    macd_signal?: IndicatorPoint[];
+    macd_hist?: IndicatorPoint[];
+    stoch_k?: IndicatorPoint[];
+    stoch_d?: IndicatorPoint[];
+    adx14?: IndicatorPoint[];
+    plus_di?: IndicatorPoint[];
+    minus_di?: IndicatorPoint[];
+    aroon_up?: IndicatorPoint[];
+    aroon_down?: IndicatorPoint[];
+    vi_plus?: IndicatorPoint[];
+    vi_minus?: IndicatorPoint[];
+    chop14?: IndicatorPoint[];
+    zscore20?: IndicatorPoint[];
+    cci20?: IndicatorPoint[];
+    mfi14?: IndicatorPoint[];
+    willr14?: IndicatorPoint[];
+    obv?: IndicatorPoint[];
+    ad_line?: IndicatorPoint[];
+    roc12?: IndicatorPoint[];
+    ao?: IndicatorPoint[];
+    cmf20?: IndicatorPoint[];
+    atr14?: IndicatorPoint[];
+    trix15?: IndicatorPoint[];
+    uo?: IndicatorPoint[];
+    force13?: IndicatorPoint[];
+    mom10?: IndicatorPoint[];
+    rvi_line?: IndicatorPoint[];
+    rvi_signal?: IndicatorPoint[];
+    chaikin_osc?: IndicatorPoint[];
+    dpo20?: IndicatorPoint[];
+    eom14?: IndicatorPoint[];
+    mass25?: IndicatorPoint[];
+    vol_osc?: IndicatorPoint[];
+    kst_line?: IndicatorPoint[];
+    kst_signal?: IndicatorPoint[];
+    coppock?: IndicatorPoint[];
+    bull_power?: IndicatorPoint[];
+    bear_power?: IndicatorPoint[];
+    hv20?: IndicatorPoint[];
+    stddev20?: IndicatorPoint[];
+  };
+  signals?: SignalMarker[];
+  confluence_4in1?: {
+    signal: "STRONG BUY" | "STRONG SELL" | "NEUTRAL (WAIT)";
+    buy_score: number;
+    sell_score: number;
+    total_checks: number;
+    conditions: Array<{
+      id: string;
+      name: string;
+      value: string;
+      buy_passed: boolean;
+      sell_passed: boolean;
+      rule_buy: string;
+      rule_sell: string;
+    }>;
+  };
+}
+
+export interface TradingControls {
+  user_id: string;
+  paper_mode_only: boolean;
+  live_trading_unlocked: boolean;
+  kill_switch_active: boolean;
+  kill_switch_reason: string | null;
+  max_position_pct: number;
+  max_daily_loss_pct: number;
+  max_open_orders: number;
+  max_order_notional: number;
+}
+
+export interface TradeProposalResponse {
+  proposal: {
+    id: string;
+    canonical_symbol: string;
+    horizon: "intraday" | "swing" | "long_term";
+    stance: "BUY" | "SELL" | "HOLD";
+    confidence: number;
+    suggested_side: "BUY" | "SELL" | null;
+    suggested_order_type: "MARKET" | "LIMIT";
+    suggested_quantity: number | null;
+    suggested_limit_price: number | null;
+    stop_loss: number | null;
+    take_profit: number | null;
+    rationale_md: string;
+    advisory_only: true;
+  };
+  verdict?: {
+    label: string;
+    confluence_score: number;
+    bullish_count: number;
+    bearish_count: number;
+    neutral_count: number;
+  };
+  ml_prediction?: {
+    available: boolean;
+    reason?: string;
+    years_covered?: number;
+    bars_trained?: number;
+    active_horizon_key?: string;
+    prob_up_pct?: number;
+    expected_return_pct?: number;
+    oos_accuracy_pct?: number;
+    predicted_regime?: string;
+    optimal_hold_duration?: string;
+    feature_drivers?: string[];
+    horizons?: Record<
+      string,
+      {
+        days: number;
+        prob_up_pct: number;
+        expected_return_pct: number;
+        oos_accuracy_pct: number;
+        oos_expectancy_pct: number;
+        signal: "BULLISH" | "BEARISH" | "NEUTRAL";
+        top_drivers: string[];
+      }
+    >;
+  };
+  action_plan?: {
+    action: string;
+    recommended_quantity: number;
+    held_quantity?: number;
+    capital_required: number;
+    capital_required_account?: number | null;
+    capital_required_usd?: number | null;
+    portfolio_allocation_pct: number;
+    max_loss_at_sl: number;
+    max_loss_account?: number | null;
+    expected_profit_at_tp: number;
+    expected_profit_account?: number | null;
+    ml_expected_return_pct?: number | null;
+    hold_duration: string;
+    currency_context?: CurrencyContext;
+    short_selling: {
+      status: string;
+      verdict: string;
+    };
+  };
+  scoreboard?: IndicatorScoreItem[];
+  mtf_confluence?: MTFConfluenceSummary;
+  market_mood?: MarketMoodInfo;
+  pre_trade_checklist?: PreTradeChecklist;
+  historical_proof?: HistoricalProofInfo;
+  model_provider: string;
+  data_source: string;
+  is_delayed: boolean;
+  analyzed_at?: string;
+  market_session?: MarketSessionStatus;
+}
+
+export interface BacktestLeaderboardRow {
+  strategy_name: string;
+  strategy_label: string;
+  strategy_style: string;
+  total_return_pct: number;
+  alpha_pct: number;
+  buy_hold_return_pct: number;
+  win_rate_pct: number;
+  profit_factor: number;
+  max_drawdown_pct: number;
+  sharpe_ratio: number;
+  closed_trades: number;
+  verdict_badge: string;
+  composite_score: number;
+}
+
+export interface BacktestTradePair {
+  entry_time: number;
+  exit_time: number;
+  entry_price: number;
+  exit_price: number;
+  quantity: number;
+  pnl: number;
+  return_pct: number;
+  hold_bars: number;
+  exit_reason: string;
+  status: "CLOSED" | "OPEN";
+}
+
+export interface BacktestResponse {
+  canonical_symbol: string;
+  currency?: string;
+  timeframe?: string;
+  lookback?: string;
+  strategy_name: string;
+  strategy_label?: string;
+  strategy_summary?: string;
+  bars_tested?: number;
+  date_range?: { start: string; end: string; days: number };
+  initial_capital: number;
+  final_equity: number;
+  data_source: string;
+  best_strategy?: string;
+  risk_settings?: {
+    stop_loss_pct: number;
+    take_profit_pct: number;
+    fee_bps: number;
+    slippage_bps: number;
+  };
+  metrics: {
+    total_return_pct: number;
+    cagr_pct?: number;
+    buy_hold_return_pct?: number;
+    buy_hold_final_equity?: number;
+    alpha_pct?: number;
+    max_drawdown_pct: number;
+    sharpe_ratio: number;
+    sortino_ratio?: number;
+    calmar_ratio?: number;
+    profit_factor?: number;
+    win_rate_pct: number;
+    expectancy_pct?: number;
+    avg_win_pct?: number;
+    avg_loss_pct?: number;
+    best_trade_pct?: number;
+    worst_trade_pct?: number;
+    avg_hold_bars?: number;
+    max_consecutive_wins?: number;
+    max_consecutive_losses?: number;
+    exposure_pct?: number;
+    total_fees_paid?: number;
+    trade_count: number;
+    closed_trades: number;
+    sl_exits?: number;
+    tp_exits?: number;
+    signal_exits?: number;
+  };
+  insights?: {
+    verdict_badge: string;
+    tone: "positive" | "warning" | "negative";
+    headline: string;
+    strategy_label: string;
+    strategy_style: string;
+    highlights: string[];
+  };
+  period_returns?: Array<{
+    period: string;
+    strategy_return_pct: number;
+    buy_hold_return_pct: number;
+    alpha_pct: number;
+  }>;
+  leaderboard?: BacktestLeaderboardRow[];
+  equity_curve: Array<{
+    time: number;
+    equity: number;
+    benchmark_equity?: number;
+    drawdown_pct?: number;
+  }>;
+  trades: Array<{
+    time: number;
+    side: "BUY" | "SELL";
+    price: number;
+    quantity: number;
+    pnl?: number;
+    reason?: string;
+  }>;
+  trade_pairs?: BacktestTradePair[];
+}
+
+export interface PortfolioResponse {
+  user_id: string;
+  mode: string;
+  currency: string;
+  initial_cash: number;
+  cash_balance: number;
+  invested_cost: number;
+  market_value?: number;
+  unrealized_pnl?: number;
+  estimated_equity: number;
+  realized_pnl: number;
+  positions: Array<{
+    canonical_symbol: string;
+    quantity: number;
+    avg_entry_price: number;
+    realized_pnl: number;
+    stop_loss?: number | null;
+    take_profit?: number | null;
+    current_price?: number | null;
+    market_value?: number;
+    unrealized_pnl?: number;
+    unrealized_pnl_pct?: number;
+  }>;
+}
+
+export interface OrderRecord {
+  id: string;
+  canonical_symbol: string;
+  mode: "paper" | "live";
+  side: "BUY" | "SELL";
+  order_type: string;
+  quantity: number;
+  filled_quantity?: number;
+  avg_fill_price?: number | null;
+  limit_price?: number | null;
+  stop_loss?: number | null;
+  take_profit?: number | null;
+  external_order_id?: string;
+  error_detail?: string;
+  status: string;
+  idempotency_key: string;
+  idempotent_replay?: boolean;
+  risk_check: {
+    passed: boolean;
+    reasons: string[];
+  };
+  created_at: string;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  event_type: string;
+  severity: "info" | "warning" | "critical";
+  entity_type: string;
+  entity_id: string | null;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface BrokerStatus {
+  live_trading_enabled: boolean;
+  default_execution_mode: "paper" | "live";
+  provider: "none" | "dhan" | "upstox" | "alpaca";
+  configured: boolean;
+  connected: boolean;
+  masked_account: string;
+  available_balance: number | null;
+  currency: string;
+  error_detail: string | null;
+}
+
+export type ScanStrategyId =
+  | "all"
+  | "intraday_breakout"
+  | "swing_momentum"
+  | "mean_reversion"
+  | "long_term_trend"
+  | "short_breakdown";
+
+export interface ScannerOpportunity {
+  canonical_symbol: string;
+  name: string;
+  exchange: string;
+  currency: string;
+  strategy: Exclude<ScanStrategyId, "all">;
+  strategy_label: string;
+  action: "BUY" | "SELL";
+  score: number;
+  entry_price: number;
+  stop_loss: number;
+  target_price: number;
+  risk_reward: number;
+  suggested_qty: number;
+  hold_window: string;
+  ml_prob_up_pct: number | null;
+  ml_expected_return_pct: number | null;
+  ml_oos_accuracy_pct: number | null;
+  confluence_score: number;
+  reasons: string[];
+  currency_symbol?: string;
+  account_currency?: string;
+  fx_rate_to_account?: number | null;
+  entry_price_account?: number | null;
+}
+
+export interface MarketScanResponse {
+  country: string;
+  strategy: ScanStrategyId;
+  scanned_count: number;
+  opportunities_found: number;
+  opportunities: ScannerOpportunity[];
+  strategies: Record<string, { label: string; hold_window: string; description: string }>;
+  fx_rates?: FxRatesSnapshot;
+  probabilistic_disclaimer: string;
+  scanned_at?: string;
+}
+
+export interface GuidedAdvisorRequest {
+  capital: number;
+  capital_currency: string;
+  use_paper_balance: boolean;
+  market: string;
+  horizon: "intraday" | "swing" | "long_term";
+  risk_profile: "low" | "balanced" | "high";
+  goal: "capital_safety" | "steady_growth" | "quick_momentum";
+  experience: "beginner" | "active";
+}
+
+export interface GuidedAdvisorRecommendation extends ScannerOpportunity {
+  matches_horizon: boolean;
+  confidence_label: string;
+  easy_reason: string;
+  simple_steps: string[];
+  user_currency: string;
+  user_currency_symbol: string;
+  capital_required_user: number;
+  max_loss_user: number;
+  expected_gain_user: number;
+  risk_pct_used: number;
+  alloc_pct_used: number;
+}
+
+export interface GuidedAdvisorAvoidItem {
+  canonical_symbol: string;
+  name: string;
+  action: "BUY" | "SELL";
+  entry_price: number;
+  currency_symbol?: string;
+  reason: string;
+}
+
+export interface GuidedAdvisorResponse {
+  generated_at: string;
+  user_profile: {
+    capital: number;
+    capital_currency: string;
+    capital_currency_symbol: string;
+    market: string;
+    horizon: "intraday" | "swing" | "long_term";
+    risk_profile: "low" | "balanced" | "high";
+    risk_label: string;
+    goal: "capital_safety" | "steady_growth" | "quick_momentum";
+    experience: "beginner" | "active";
+  };
+  agent_1_market_study: {
+    agent_name: string;
+    scanned_count: number;
+    opportunities_found: number;
+    market: string;
+    benchmark_symbol?: string;
+    benchmark_name: string;
+    benchmark_price?: number | null;
+    benchmark_currency?: string;
+    benchmark_change_pct?: number | null;
+    mood: "RISK_ON" | "NEUTRAL" | "RISK_OFF";
+    mood_label: string;
+    is_open: boolean;
+    session_label: string;
+    trading_hours?: string;
+    headline: string;
+    simple_explanation: string;
+    global_context?: string;
+  };
+  agent_2_user_advisor: {
+    agent_name: string;
+    matched_count: number;
+    recommendations: GuidedAdvisorRecommendation[];
+    avoid_list: GuidedAdvisorAvoidItem[];
+    beginner_rules: string[];
+  };
+  honest_disclaimer: string;
+}
+
+const API_BASE =
+  process.env.NEXT_PUBLIC_ENGINE_API_URL || "http://127.0.0.1:8000";
+
+export function getEngineWsUrl(symbol: string, timeframe = "1d"): string {
+  const wsBase = API_BASE.replace(/^http/i, "ws");
+  return `${wsBase}/v1/market/ws/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}`;
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers || {}),
+    },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      detail = body.detail || detail;
+    } catch {
+      // ignore json parse error
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as T;
+}
+
+export const engineApi = {
+  getSafetyStatus: () =>
+    apiFetch<{
+      paper_trading_default: boolean;
+      live_trading_enabled: boolean;
+      ai_advisory_only: boolean;
+      risk_engine_mandatory: boolean;
+    }>("/v1/meta/safety-status"),
+
+  listCountries: () =>
+    apiFetch<CountryOption[]>("/v1/instruments/countries"),
+
+  listByCountry: (countryCode: string) =>
+    apiFetch<Instrument[]>(
+      `/v1/instruments/by-country/${encodeURIComponent(countryCode)}`
+    ),
+
+  getCountryDirectory: (countryCode: string, offset = 0, limit = 250, exchange?: string) =>
+    apiFetch<DirectoryResponse>(
+      `/v1/instruments/directory/${encodeURIComponent(countryCode)}?offset=${offset}&limit=${limit}${
+        exchange ? `&exchange=${encodeURIComponent(exchange)}` : ""
+      }`
+    ),
+
+  listCatalog: (assetClass?: AssetClass) =>
+    apiFetch<Instrument[]>(
+      assetClass
+        ? `/v1/instruments/catalog?asset_class=${encodeURIComponent(assetClass)}`
+        : "/v1/instruments/catalog"
+    ),
+
+  searchInstruments: (query: string, country?: string) =>
+    apiFetch<Instrument[]>(
+      `/v1/instruments/search?q=${encodeURIComponent(query)}&limit=16${
+        country && country !== "ALL" ? `&country=${encodeURIComponent(country)}` : ""
+      }`
+    ),
+
+  getBatchQuotes: (symbols: string[]) =>
+    apiFetch<QuoteResponse[]>("/v1/market/quotes/batch", {
+      method: "POST",
+      body: JSON.stringify({ symbols }),
+    }),
+
+  getServerTime: () =>
+    apiFetch<{
+      utc_iso: string;
+      utc_epoch_ms: number;
+      ist_time: string;
+      clock_source: string;
+    }>("/v1/market/time"),
+
+  getQuote: (symbol: string, refresh = false) =>
+    apiFetch<QuoteResponse>(
+      `/v1/market/quote/${encodeURIComponent(symbol)}${refresh ? "?refresh=true" : ""}`
+    ),
+
+  getFxRates: () => apiFetch<FxRatesSnapshot>("/v1/market/fx-rates"),
+
+  getMarketSession: (symbol: string) =>
+    apiFetch<MarketSessionStatus>(`/v1/market/session/${encodeURIComponent(symbol)}`),
+
+  getMarketMood: (country: string) =>
+    apiFetch<MarketMoodInfo>(`/v1/analysis/market-mood?country=${encodeURIComponent(country)}`),
+
+  getPortfolioAdvisor: () =>
+    apiFetch<{
+      user_id: string;
+      evaluated_count: number;
+      positions: HeldPositionAdvice[];
+      evaluated_at: string;
+    }>("/v1/analysis/portfolio-advisor"),
+
+  getOhlcv: (symbol: string, timeframe = "1d", limit = 180, refresh = false) =>
+    apiFetch<MarketSeriesResponse>(
+      `/v1/market/ohlcv/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(
+        timeframe
+      )}&limit=${limit}${refresh ? "&refresh=true" : ""}`
+    ),
+
+  getIndicators: (symbol: string, timeframe = "1d") =>
+    apiFetch<IndicatorsResponse>(
+      `/v1/analysis/indicators/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}`
+    ),
+
+  getFundamentals: (symbol: string) =>
+    apiFetch<{
+      status: string;
+      source?: string;
+      note?: string;
+      metrics: Record<string, unknown>;
+      error_detail?: string;
+    }>(`/v1/analysis/fundamentals/${encodeURIComponent(symbol)}`),
+
+  getNews: (symbol: string) =>
+    apiFetch<{
+      status: string;
+      overall_sentiment: string;
+      sentiment_score: number;
+      articles: Array<{
+        title: string;
+        link: string;
+        published: string;
+        sentiment: string;
+        score: number;
+      }>;
+    }>(`/v1/analysis/news/${encodeURIComponent(symbol)}`),
+
+  proposeTrade: (
+    symbol: string,
+    horizon: "intraday" | "swing" | "long_term",
+    timeframe = "1d"
+  ) =>
+    apiFetch<TradeProposalResponse>("/v1/analysis/propose", {
+      method: "POST",
+      body: JSON.stringify({ canonical_symbol: symbol, horizon, timeframe }),
+    }),
+
+  scanMarket: (country: string, strategy: ScanStrategyId = "all", limit = 14) =>
+    apiFetch<MarketScanResponse>(
+      `/v1/analysis/scan?country=${encodeURIComponent(country)}&strategy=${encodeURIComponent(strategy)}&limit=${limit}`
+    ),
+
+  runGuidedAdvisor: (payload: GuidedAdvisorRequest) =>
+    apiFetch<GuidedAdvisorResponse>("/v1/analysis/guided-advisor", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  runBacktest: (payload: {
+    canonical_symbol: string;
+    strategy_name: string;
+    timeframe: string;
+    lookback?: string;
+    initial_capital: number;
+    stop_loss_pct?: number;
+    take_profit_pct?: number;
+    fee_bps?: number;
+    slippage_bps?: number;
+    compare_all?: boolean;
+  }) =>
+    apiFetch<BacktestResponse>("/v1/backtest/run", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getControls: () => apiFetch<TradingControls>("/v1/trading/controls"),
+
+  toggleKillSwitch: (active: boolean, reason: string) =>
+    apiFetch<TradingControls>("/v1/trading/kill-switch", {
+      method: "POST",
+      body: JSON.stringify({ active, reason }),
+    }),
+
+  submitOrder: (order: {
+    canonical_symbol: string;
+    mode: "paper" | "live";
+    side: "BUY" | "SELL";
+    order_type: "MARKET" | "LIMIT";
+    quantity: number;
+    limit_price?: number;
+    reference_price?: number;
+    stop_loss?: number;
+    take_profit?: number;
+    idempotency_key: string;
+    approval_token?: string;
+  }) =>
+    apiFetch<OrderRecord>("/v1/trading/orders", {
+      method: "POST",
+      body: JSON.stringify({ order }),
+    }),
+
+  requestOrderApproval: (order: {
+    canonical_symbol: string;
+    mode: "paper" | "live";
+    side: "BUY" | "SELL";
+    order_type: "MARKET" | "LIMIT";
+    quantity: number;
+    limit_price?: number;
+    idempotency_key: string;
+  }) =>
+    apiFetch<{ approval_token: string; expires_at: string }>("/v1/trading/approvals/request", {
+      method: "POST",
+      body: JSON.stringify({ order }),
+    }),
+
+  getBrokerStatus: () => apiFetch<BrokerStatus>("/v1/trading/broker/status"),
+
+  getLiveSymbolHolding: (symbol: string) =>
+    apiFetch<{ canonical_symbol: string; quantity: number | null }>(
+      `/v1/trading/broker/holding/${encodeURIComponent(symbol)}`
+    ),
+
+  connectBroker: (payload: {
+    provider: "dhan" | "upstox" | "alpaca";
+    dhan_client_id?: string;
+    dhan_access_token?: string;
+    upstox_access_token?: string;
+    alpaca_api_key?: string;
+    alpaca_api_secret?: string;
+    alpaca_base_url?: string;
+  }) =>
+    apiFetch<BrokerStatus>("/v1/trading/broker/connect", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  disconnectBroker: () =>
+    apiFetch<{ connected: boolean; provider: string; paper_mode_only: boolean }>(
+      "/v1/trading/broker/disconnect",
+      { method: "POST" }
+    ),
+
+  unlockLiveMode: (unlock: boolean) =>
+    apiFetch<TradingControls>("/v1/trading/broker/unlock", {
+      method: "POST",
+      body: JSON.stringify({ unlock }),
+    }),
+
+  cancelOrder: (orderId: string) =>
+    apiFetch<OrderRecord>(`/v1/trading/orders/${encodeURIComponent(orderId)}/cancel`, {
+      method: "POST",
+    }),
+
+  listOrders: () => apiFetch<OrderRecord[]>("/v1/trading/orders"),
+
+  getPortfolio: () => apiFetch<PortfolioResponse>("/v1/trading/portfolio"),
+
+  resetPortfolio: () =>
+    apiFetch<PortfolioResponse>("/v1/trading/portfolio/reset", {
+      method: "POST",
+    }),
+
+  updateControls: (updates: {
+    max_position_pct?: number;
+    max_order_notional?: number;
+  }) =>
+    apiFetch<TradingControls>("/v1/trading/controls", {
+      method: "PATCH",
+      body: JSON.stringify(updates),
+    }),
+
+  getAuditLogs: () => apiFetch<AuditLogRecord[]>("/v1/trading/audit-logs"),
+};
