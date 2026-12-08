@@ -11,7 +11,7 @@
     "build:web": "npm --workspace apps/web run build",
     "lint:web": "npm --workspace apps/web run lint",
     "typecheck:web": "npm --workspace apps/web run typecheck",
-    "dev:engine": "services\\engine\\.venv\\Scripts\\uvicorn.exe app.main:app --app-dir services\\engine --host 127.0.0.1 --port 8000 --reload",
-    "test:engine": "services\\engine\\.venv\\Scripts\\python.exe -m pytest services\\engine\\tests -v"
+    "dev:engine": "services/engine/.venv/bin/uvicorn app.main:app --app-dir services/engine --host 127.0.0.1 --port 8000 --reload",
+    "test:engine": "services/engine/.venv/bin/python -m pytest services/engine/tests -v"
   }
 }
