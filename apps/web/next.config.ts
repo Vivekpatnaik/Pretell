@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 
+const isDesktop = process.env.PRETELL_DESKTOP === "1";
 const engineOrigin = process.env.NEXT_PUBLIC_ENGINE_API_URL || "http://127.0.0.1:8000";
 const engineWsOrigin = engineOrigin.replace(/^http/i, "ws");
 
@@ -19,22 +20,32 @@ const contentSecurityPolicy = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
-  async headers() {
-    return [
-      {
-        source: "/(.*)",
-        headers: [
-          { key: "Content-Security-Policy", value: contentSecurityPolicy },
-          { key: "X-Frame-Options", value: "DENY" },
-          { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
-          { key: "X-XSS-Protection", value: "1; mode=block" },
-          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
-        ],
-      },
-    ];
-  },
+  ...(isDesktop
+    ? {
+        output: "export" as const,
+        images: { unoptimized: true },
+      }
+    : {
+        async headers() {
+          return [
+            {
+              source: "/(.*)",
+              headers: [
+                { key: "Content-Security-Policy", value: contentSecurityPolicy },
+                { key: "X-Frame-Options", value: "DENY" },
+                { key: "X-Content-Type-Options", value: "nosniff" },
+                { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+                {
+                  key: "Permissions-Policy",
+                  value: "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+                },
+                { key: "X-XSS-Protection", value: "1; mode=block" },
+                { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+              ],
+            },
+          ];
+        },
+      }),
 };
 
 export default nextConfig;

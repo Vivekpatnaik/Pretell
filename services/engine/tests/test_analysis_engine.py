@@ -126,6 +126,20 @@ def test_all_in_one_confluence_4in1_strong_signals() -> None:
     assert c4_dn["signal"] == "STRONG SELL"
     assert c4_dn["sell_score"] == 4
     assert any(s.get("strength") == "strong" and s["side"] == "SELL" for s in dn_res["signals"])
+    assert len(dn_res["strong_signals"]) >= 1
+
+    # Verify custom tuning parameters (e.g., EMA 50, ST 7/2.0, RSI 50/50)
+    custom_res = compute_indicators(
+        _sample_uptrend_bars(80),
+        c4_ema_len=50,
+        c4_st_period=7,
+        c4_st_mult=2.0,
+        c4_rsi_buy=50.0,
+        c4_rsi_sell=50.0,
+    )
+    assert custom_res["confluence_4in1"]["params"]["ema_len"] == 50
+    assert custom_res["confluence_4in1"]["params"]["rsi_buy"] == 50.0
+    assert "c4_ema" in custom_res["overlays"] and "c4_supertrend" in custom_res["overlays"]
 
 
 def test_compute_indicators_handles_insufficient_bars() -> None:

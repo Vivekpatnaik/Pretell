@@ -66,6 +66,7 @@ class TradingStateManager:
                     "orders_by_user": self._orders_by_user,
                     "accounts": self.paper_broker.dump_accounts(),
                 }
+            self._persist_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = self._persist_path.with_suffix(".tmp")
             tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
             os.replace(tmp_path, self._persist_path)
@@ -428,6 +429,12 @@ class TradingStateManager:
 
 
 _IS_TEST = "pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+_DATA_DIR = os.environ.get("PRETELL_DATA_DIR", "").strip()
+_DEFAULT_STATE_PATH = (
+    (Path(_DATA_DIR) / ".paper_state.json")
+    if _DATA_DIR
+    else (Path(__file__).resolve().parents[2] / ".paper_state.json")
+)
 trading_state = TradingStateManager(
-    persist_path=None if _IS_TEST else (Path(__file__).resolve().parents[2] / ".paper_state.json")
+    persist_path=None if _IS_TEST else _DEFAULT_STATE_PATH
 )

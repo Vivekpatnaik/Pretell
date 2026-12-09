@@ -159,7 +159,21 @@ def test_live_order_is_always_blocked_by_default() -> None:
     assert any("LIVE_TRADING_ENABLED" in r for r in res["risk_check"]["reasons"])
 
 
-def test_trading_http_endpoints_smoke() -> None:
+def test_trading_http_endpoints_smoke(monkeypatch) -> None:
+    import app.routers.trading as trading_router_mod
+    from app.domain.models import DataStatus, QuoteResponse
+
+    async def _mock_quote(inst):
+        return QuoteResponse(
+            canonical_symbol=inst.canonical_symbol,
+            asset_class=inst.asset_class,
+            currency=inst.currency,
+            source="mock_smoke",
+            status=DataStatus.OK,
+            price=200.0,
+        )
+
+    monkeypatch.setattr(trading_router_mod.market_data_router, "get_quote", _mock_quote)
     client = TestClient(app)
     r_ctrl = client.get("/v1/trading/controls", params={"user_id": "http-user"})
     assert r_ctrl.status_code == 200

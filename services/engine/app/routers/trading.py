@@ -14,7 +14,8 @@ from app.core.security import (
 )
 from app.core.state import trading_state
 from app.domain.catalog import get_instrument_by_symbol
-from app.domain.models import DataStatus, OrderRequest, OrderType
+from app.domain.models import DataStatus, ExecutionMode, OrderRequest, OrderSide, OrderType
+from app.engines.twap import build_twap_schedule
 
 router = APIRouter(prefix="/v1/trading", tags=["trading"])
 
@@ -41,6 +42,23 @@ class ApprovalRequest(BaseModel):
 class SubmitOrderBody(BaseModel):
     user_id: str = "local-paper-user"
     order: OrderRequest
+
+
+class TwapOrderRequest(BaseModel):
+    user_id: str = "local-paper-user"
+    canonical_symbol: str
+    mode: ExecutionMode = ExecutionMode.PAPER
+    side: OrderSide
+    order_type: OrderType = OrderType.MARKET
+    total_quantity: float = Field(gt=0)
+    slices: int = Field(default=4, ge=2, le=20)
+    duration_minutes: int = Field(default=30, ge=5, le=360)
+    limit_price: float | None = Field(default=None, gt=0)
+    reference_price: float | None = Field(default=None, gt=0)
+    stop_loss: float | None = Field(default=None, gt=0)
+    take_profit: float | None = Field(default=None, gt=0)
+    idempotency_key: str = Field(min_length=8, max_length=128)
+    execute_now: bool = False
 
 
 class BrokerConnectRequest(BaseModel):
@@ -230,6 +248,79 @@ async def submit_order(req: SubmitOrderBody) -> dict:
     return await trading_state.submit_order(
         user_id=uid, order=order, instrument=instrument
     )
+
+
+@router.post("/orders/twap", dependencies=[Depends(require_operator_auth)])
+async def plan_or_execute_twap(req: TwapOrderRequest) -> dict:
+    """Preview or execute a lot-aligned TWAP sliced order through RiskEngine."""
+    uid = sanitize_user_id(req.user_id)
+    instrument = get_instrument_by_symbol(req.canonical_symbol)
+    if instrument is None:
+        raise HTTPException(status_code=404, detail=f"Unknown instrument: {req.canonical_symbol}")
+
+    live_quote = await market_data_router.get_quote(instrument)
+    live_price = (
+        live_quote.price
+        if live_quote.status in (DataStatus.OK, DataStatus.DELAYED) and live_quote.price is not None
+        else None
+    )
+    eff_ref = req.reference_price or live_price or req.limit_price
+    if eff_ref is None or eff_ref <= 0:
+        raise HTTPException(status_code=503, detail="Cannot schedule TWAP without valid reference/live price.")
+
+    plan = build_twap_schedule(
+        instrument=instrument,
+        side=req.side,
+        order_type=req.order_type,
+        total_quantity=req.total_quantity,
+        slices=req.slices,
+        duration_minutes=req.duration_minutes,
+        reference_price=float(eff_ref),
+        limit_price=req.limit_price,
+    )
+
+    executed_orders: list[dict] = []
+    if req.execute_now:
+        if req.mode == ExecutionMode.LIVE:
+            raise HTTPException(
+                status_code=403,
+                detail="Live TWAP multi-slice auto-execution requires explicit per-slice human approval via standard Live Broker ticket.",
+            )
+        for item in plan["schedule"]:
+            child_order = OrderRequest(
+                canonical_symbol=instrument.canonical_symbol,
+                mode=ExecutionMode.PAPER,
+                side=req.side,
+                order_type=req.order_type,
+                quantity=item["quantity"],
+                limit_price=req.limit_price,
+                reference_price=float(eff_ref),
+                stop_loss=req.stop_loss,
+                take_profit=req.take_profit,
+                idempotency_key=f"{req.idempotency_key}-twap-{item['slice_index']}",
+            )
+            res = await trading_state.submit_order(user_id=uid, order=child_order, instrument=instrument)
+            executed_orders.append(res)
+            if res.get("status") == "rejected":
+                break
+
+        audit_logger.log(
+            user_id=uid,
+            event_type="TWAP_PAPER_EXECUTED",
+            entity_type="twap_order",
+            entity_id=req.idempotency_key,
+            payload={
+                "symbol": instrument.canonical_symbol,
+                "slices_dispatched": len(executed_orders),
+                "total_quantity": plan["total_quantity"],
+            },
+        )
+
+    return {
+        "plan": plan,
+        "executed": bool(req.execute_now and executed_orders),
+        "executed_orders": executed_orders,
+    }
 
 
 @router.post("/orders/{order_id}/cancel", dependencies=[Depends(require_operator_auth)])

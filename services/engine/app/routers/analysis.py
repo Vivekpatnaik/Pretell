@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -33,6 +34,8 @@ from app.engines.guided_advisor import (
 from app.engines.indicators import compute_indicators
 from app.engines.ml_predictor import train_and_predict_10y
 from app.engines.news import fetch_instrument_news
+from app.engines.options import compute_black_scholes_analysis
+from app.engines.pairs import analyze_pair_live, scan_curated_pairs
 from app.engines.scanner import ScanStrategy, scan_market_opportunities
 
 router = APIRouter(prefix="/v1/analysis", tags=["analysis"])
@@ -43,6 +46,21 @@ class ProposeRequest(BaseModel):
     horizon: AnalysisHorizon = AnalysisHorizon.SWING
     timeframe: str = "1d"
     user_id: str = "local-paper-user"
+    sizing_mode: Literal["risk_budget", "half_kelly"] = "risk_budget"
+    regime_gate: bool = False
+
+
+class OptionsPricerRequest(BaseModel):
+    canonical_symbol: str | None = None
+    spot: float | None = Field(default=None, gt=0)
+    strike: float = Field(gt=0)
+    days_to_expiry: float = Field(default=14.0, gt=0, le=1825)
+    volatility_pct: float | None = Field(default=None, gt=0, le=500)
+    risk_free_rate_pct: float | None = Field(default=None, ge=0, le=50)
+    dividend_yield_pct: float = Field(default=0.0, ge=0, le=30)
+    option_type: Literal["CE", "PE", "CALL", "PUT"] = "CE"
+    market_price: float | None = Field(default=None, ge=0)
+    lot_size: float = Field(default=75.0, gt=0)
 
 
 class GuidedAdvisorRequest(BaseModel):
@@ -62,6 +80,12 @@ async def get_indicators(
     canonical_symbol: str,
     timeframe: str = Query(default="1d", pattern="^(1m|5m|15m|1h|4h|1d|1wk)$"),
     limit: int = Query(default=180, ge=20, le=500),
+    c4_ema_len: int = Query(default=200, ge=10, le=300),
+    c4_st_period: int = Query(default=10, ge=3, le=50),
+    c4_st_mult: float = Query(default=3.0, ge=0.5, le=10.0),
+    c4_rsi_buy: float = Query(default=55.0, ge=40.0, le=85.0),
+    c4_rsi_sell: float = Query(default=45.0, ge=15.0, le=60.0),
+    regime_gate: bool = Query(default=False),
 ) -> dict:
     instrument = get_instrument_by_symbol(canonical_symbol)
     if instrument is None:
@@ -76,7 +100,15 @@ async def get_indicators(
             "snapshot": {},
             "overlays": {},
         }
-    calc = compute_indicators(series.bars)
+    calc = compute_indicators(
+        series.bars,
+        c4_ema_len=c4_ema_len,
+        c4_st_period=c4_st_period,
+        c4_st_mult=c4_st_mult,
+        c4_rsi_buy=c4_rsi_buy,
+        c4_rsi_sell=c4_rsi_sell,
+        regime_gate=regime_gate,
+    )
     return {
         "canonical_symbol": instrument.canonical_symbol,
         "timeframe": timeframe,
@@ -196,7 +228,7 @@ async def propose_trade(req: ProposeRequest) -> dict:
             detail=f"Cannot generate proposal without real market data: {series.error_detail or series.status.value}",
         )
 
-    ind = compute_indicators(series.bars)
+    ind = compute_indicators(series.bars, regime_gate=req.regime_gate)
     long_series = await market_data_router.get_long_ohlcv(instrument, period="10y", limit=2600)
     ml_bars = long_series.bars if len(long_series.bars) >= 60 else series.bars
     ml_pred = train_and_predict_10y(ml_bars, req.horizon)
@@ -240,6 +272,7 @@ async def propose_trade(req: ProposeRequest) -> dict:
         controls=controls,
         account_currency=acct.currency,
         fx_snapshot=fx_snapshot,
+        sizing_mode=req.sizing_mode,
     )
 
     checklist = build_pre_trade_checklist(
@@ -288,6 +321,7 @@ async def propose_trade(req: ProposeRequest) -> dict:
         "interpretations": ind.get("interpretations", {}),
         "scoreboard": ind.get("scoreboard", []),
         "signals": ind.get("signals", []),
+        "regime": ind.get("regime"),
         "data_source": series.source,
         "is_delayed": series.is_delayed,
         "analyzed_at": verified_now_utc()[0].isoformat(),
@@ -335,3 +369,91 @@ async def guided_two_agent_advisor(req: GuidedAdvisorRequest) -> dict:
         },
     )
     return result
+
+
+@router.get("/pairs/scan")
+async def scan_pairs(
+    country: str = Query(default="IN", min_length=2, max_length=12),
+    timeframe: str = Query(default="1d", pattern="^(15m|1h|4h|1d|1wk)$"),
+    lookback: int = Query(default=120, ge=30, le=300),
+    z_entry: float = Query(default=2.0, ge=1.0, le=4.0),
+) -> dict:
+    return await scan_curated_pairs(
+        country=country,
+        timeframe=timeframe,
+        lookback=lookback,
+        z_entry=z_entry,
+    )
+
+
+@router.get("/pairs/analyze")
+async def analyze_pair(
+    symbol_a: str = Query(...),
+    symbol_b: str = Query(...),
+    timeframe: str = Query(default="1d", pattern="^(15m|1h|4h|1d|1wk)$"),
+    lookback: int = Query(default=120, ge=30, le=300),
+    z_entry: float = Query(default=2.0, ge=1.0, le=4.0),
+    z_exit: float = Query(default=0.5, ge=0.0, le=1.5),
+    capital: float = Query(default=100_000.0, gt=0, le=100_000_000),
+) -> dict:
+    return await analyze_pair_live(
+        symbol_a=symbol_a,
+        symbol_b=symbol_b,
+        timeframe=timeframe,
+        lookback=lookback,
+        z_entry=z_entry,
+        z_exit=z_exit,
+        pair_capital=capital,
+    )
+
+
+@router.post("/options/pricer")
+async def options_black_scholes_pricer(req: OptionsPricerRequest) -> dict:
+    spot = req.spot
+    vol_pct = req.volatility_pct
+    rate_pct = req.risk_free_rate_pct
+    source_symbol = req.canonical_symbol
+    currency = "INR"
+
+    if req.canonical_symbol:
+        inst = get_instrument_by_symbol(req.canonical_symbol)
+        if inst is not None:
+            currency = inst.currency
+            if rate_pct is None:
+                rate_pct = 6.75 if inst.currency == "INR" else 4.25
+            if spot is None or vol_pct is None:
+                q, s = await asyncio.gather(
+                    market_data_router.get_quote(inst),
+                    market_data_router.get_ohlcv(inst, timeframe="1d", limit=60),
+                )
+                if spot is None and q.status in (DataStatus.OK, DataStatus.DELAYED) and q.price:
+                    spot = float(q.price)
+                if s.status in (DataStatus.OK, DataStatus.DELAYED) and s.bars and len(s.bars) >= 20:
+                    ind = compute_indicators(s.bars)
+                    hv = (ind.get("snapshot") or {}).get("hv20")
+                    if spot is None:
+                        spot = (ind.get("snapshot") or {}).get("last_close")
+                    if vol_pct is None and hv and float(hv) > 1.0:
+                        vol_pct = float(hv)
+
+    if spot is None or spot <= 0:
+        raise HTTPException(status_code=400, detail="Provide spot price or a symbol with an available live quote.")
+    if vol_pct is None or vol_pct <= 0:
+        vol_pct = 18.0
+    if rate_pct is None:
+        rate_pct = 6.75
+
+    res = compute_black_scholes_analysis(
+        spot=spot,
+        strike=req.strike,
+        days_to_expiry=req.days_to_expiry,
+        volatility_pct=vol_pct,
+        risk_free_rate_pct=rate_pct,
+        dividend_yield_pct=req.dividend_yield_pct,
+        option_type=req.option_type,
+        market_price=req.market_price,
+        lot_size=req.lot_size,
+    )
+    res["canonical_symbol"] = source_symbol
+    res["currency"] = currency
+    return res

@@ -1,0 +1,21 @@
+{
+  "name": "@pretell/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "author": "Pretell",
+  "description": "Pretell AI Trading Terminal cross-platform desktop installer",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --config electron-builder.yml --win",
+    "dist:mac": "electron-builder --config electron-builder.yml --mac",
+    "dist:linux": "electron-builder --config electron-builder.yml --linux"
+  },
+  "devDependencies": {
+    "electron": "35.7.5",
+    "electron-builder": "^25.1.8"
+  },
+  "dependencies": {
+    "pretell-trading-terminal": "file:../.."
+  }
+}

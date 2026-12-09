@@ -1,0 +1,45 @@
+appId: com.pretell.terminal
+productName: Pretell AI Trading Terminal
+copyright: Copyright © 2026 Pretell
+electronVersion: "35.7.5"
+npmRebuild: false
+nodeGypRebuild: false
+directories:
+  output: dist
+  buildResources: resources
+files:
+  - src/**/*
+  - package.json
+extraResources:
+  - from: resources/engine
+    to: engine
+  - from: ../web/out
+    to: web
+win:
+  icon: resources/icon.ico
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Pretell AI Trading Terminal
+mac:
+  icon: resources/icon.png
+  category: public.app-category.finance
+  target:
+    - dmg
+    - zip
+linux:
+  icon: resources/icon.png
+  category: Office;Finance
+  target:
+    - AppImage
+    - deb

@@ -175,7 +175,16 @@ def _compute_supertrend(
     return pd.Series(st, index=close.index), pd.Series(direction, index=close.index)
 
 
-def compute_indicators(bars: list[OHLCVBar]) -> dict:
+def compute_indicators(
+    bars: list[OHLCVBar],
+    *,
+    c4_ema_len: int = 200,
+    c4_st_period: int = 10,
+    c4_st_mult: float = 3.0,
+    c4_rsi_buy: float = 55.0,
+    c4_rsi_sell: float = 45.0,
+    regime_gate: bool = False,
+) -> dict:
     """Compute full suite of 20+ real-market overlays, oscillators, Fibonacci levels, signals & scoreboard."""
     df = bars_to_dataframe(bars)
     if df.empty or len(df) < 15:
@@ -250,8 +259,14 @@ def compute_indicators(bars: list[OHLCVBar]) -> dict:
     chandelier_long = high.rolling(window=22, min_periods=14).max() - 3.0 * atr22
     chandelier_short = low.rolling(window=22, min_periods=14).min() + 3.0 * atr22
 
-    # Supertrend (10, 3) & Parabolic SAR
+    # Supertrend (10, 3) & Custom 4-in-1 Confluence Parameters + Parabolic SAR
     supertrend_line, supertrend_dir = _compute_supertrend(high, low, close, atr10, multiplier=3.0)
+    c4_ema = ema200 if c4_ema_len == 200 else close.ewm(span=max(10, c4_ema_len), adjust=False).mean()
+    if c4_st_period == 10 and abs(c4_st_mult - 3.0) < 1e-6:
+        c4_st_line, c4_st_dir = supertrend_line, supertrend_dir
+    else:
+        c4_atr = atr10 if c4_st_period == 10 else tr.ewm(alpha=1 / max(3, c4_st_period), min_periods=max(3, c4_st_period), adjust=False).mean()
+        c4_st_line, c4_st_dir = _compute_supertrend(high, low, close, c4_atr, multiplier=float(c4_st_mult))
     psar_line, psar_dir = _compute_parabolic_sar(high, low)
 
     # RSI (14)
@@ -429,23 +444,33 @@ def compute_indicators(bars: list[OHLCVBar]) -> dict:
 
     # Real-bar BUY/SELL signal markers + 4-in-1 Confluence Strong Signals + 5-bar edge stats
     signals: list[dict] = []
+    strong_signals: list[dict] = []
     hist_returns: list[float] = []
     prev_strong_buy = False
     prev_strong_sell = False
+    blocked_signals_count = 0
     for i in range(1, len(df)):
         t = int(df["time"].iloc[i])
         px = float(close.iloc[i])
         e20_prev, e50_prev = float(ema20.iloc[i - 1]), float(ema50.iloc[i - 1])
         e20_curr, e50_curr = float(ema20.iloc[i]), float(ema50.iloc[i])
-        e200_curr = float(ema200.iloc[i]) if pd.notna(ema200.iloc[i]) else px
+        c4_e_curr = float(c4_ema.iloc[i]) if pd.notna(c4_ema.iloc[i]) else px
         st_prev, st_curr = int(supertrend_dir.iloc[i - 1]), int(supertrend_dir.iloc[i])
+        c4_st_curr = int(c4_st_dir.iloc[i])
         rsi_curr, rsi_prev = float(rsi14.iloc[i]), float(rsi14.iloc[i - 1])
         macd_c = float(macd_line.iloc[i]) if pd.notna(macd_line.iloc[i]) else 0.0
         msig_c = float(macd_signal.iloc[i]) if pd.notna(macd_signal.iloc[i]) else 0.0
         mh_prev, mh_curr = float(macd_hist.iloc[i - 1]), float(macd_hist.iloc[i])
+        chop_c = float(chop14.iloc[i]) if pd.notna(chop14.iloc[i]) else 50.0
+        adx_c = float(adx14.iloc[i]) if pd.notna(adx14.iloc[i]) else 20.0
+        bar_choppy = (chop_c >= 61.8) or (adx_c < 18.0 and chop_c >= 55.0)
 
-        strong_buy_now = (px > e200_curr) and (st_curr == 1) and (macd_c > msig_c) and (rsi_curr > 55.0)
-        strong_sell_now = (px < e200_curr) and (st_curr == -1) and (macd_c < msig_c) and (rsi_curr < 45.0)
+        raw_buy_now = (px > c4_e_curr) and (c4_st_curr == 1) and (macd_c > msig_c) and (rsi_curr > c4_rsi_buy)
+        raw_sell_now = (px < c4_e_curr) and (c4_st_curr == -1) and (macd_c < msig_c) and (rsi_curr < c4_rsi_sell)
+        if regime_gate and bar_choppy and (raw_buy_now or raw_sell_now):
+            blocked_signals_count += 1
+        strong_buy_now = raw_buy_now and not (regime_gate and bar_choppy)
+        strong_sell_now = raw_sell_now and not (regime_gate and bar_choppy)
 
         sig_side: str | None = None
         sig_label: str | None = None
@@ -475,15 +500,16 @@ def compute_indicators(bars: list[OHLCVBar]) -> dict:
         prev_strong_sell = strong_sell_now
 
         if sig_side and sig_label:
-            signals.append(
-                {
-                    "time": t,
-                    "side": sig_side,
-                    "price": round(px, 6),
-                    "label": sig_label,
-                    "strength": sig_strength,
-                }
-            )
+            entry = {
+                "time": t,
+                "side": sig_side,
+                "price": round(px, 6),
+                "label": sig_label,
+                "strength": sig_strength,
+            }
+            signals.append(entry)
+            if sig_strength == "strong":
+                strong_signals.append(entry)
             if i + 5 < len(df) and px > 0:
                 fwd = float(close.iloc[i + 5])
                 ret = ((fwd - px) / px) if sig_side == "BUY" else ((px - fwd) / px)
@@ -614,30 +640,33 @@ def compute_indicators(bars: list[OHLCVBar]) -> dict:
     else:
         trend_regime = "Neutral"
 
-    # 4-in-1 Custom Confluence Synchronization (Supertrend + MACD + RSI + 200 EMA)
-    cond_ema200_buy = bool(last_e200 is not None and last_close > last_e200)
-    cond_ema200_sell = bool(last_e200 is not None and last_close < last_e200)
-    cond_st_buy = last_st_dir == 1
-    cond_st_sell = last_st_dir == -1
+    # 4-in-1 Custom Confluence Synchronization (Supertrend + MACD + RSI + EMA)
+    last_c4_ema = _safe_last(c4_ema)
+    last_c4_st = _safe_last(c4_st_line)
+    last_c4_st_dir = int(c4_st_dir.iloc[-1])
+    cond_ema200_buy = bool(last_c4_ema is not None and last_close > last_c4_ema)
+    cond_ema200_sell = bool(last_c4_ema is not None and last_close < last_c4_ema)
+    cond_st_buy = last_c4_st_dir == 1
+    cond_st_sell = last_c4_st_dir == -1
     cond_macd_buy = bool(last_macd is not None and last_macd_sig is not None and last_macd > last_macd_sig)
     cond_macd_sell = bool(last_macd is not None and last_macd_sig is not None and last_macd < last_macd_sig)
-    cond_rsi_buy = bool(last_rsi is not None and last_rsi > 55.0)
-    cond_rsi_sell = bool(last_rsi is not None and last_rsi < 45.0)
+    cond_rsi_buy = bool(last_rsi is not None and last_rsi > c4_rsi_buy)
+    cond_rsi_sell = bool(last_rsi is not None and last_rsi < c4_rsi_sell)
 
     c4_conditions = [
         {
             "id": "ema200",
-            "name": "200 EMA Macro Trend",
-            "value": f"{last_close:.2f} vs {last_e200:.2f}" if last_e200 is not None else "—",
+            "name": f"{c4_ema_len} EMA Macro Trend",
+            "value": f"{last_close:.2f} vs {last_c4_ema:.2f}" if last_c4_ema is not None else "—",
             "buy_passed": cond_ema200_buy,
             "sell_passed": cond_ema200_sell,
-            "rule_buy": "Price > 200 EMA",
-            "rule_sell": "Price < 200 EMA",
+            "rule_buy": f"Price > {c4_ema_len} EMA",
+            "rule_sell": f"Price < {c4_ema_len} EMA",
         },
         {
             "id": "supertrend",
-            "name": "Supertrend (10,3)",
-            "value": f"{'Green (Buy)' if cond_st_buy else 'Red (Sell)'}" + (f" @ {last_st:.2f}" if last_st else ""),
+            "name": f"Supertrend ({c4_st_period},{c4_st_mult:g})",
+            "value": f"{'Green (Buy)' if cond_st_buy else 'Red (Sell)'}" + (f" @ {last_c4_st:.2f}" if last_c4_st else ""),
             "buy_passed": cond_st_buy,
             "sell_passed": cond_st_sell,
             "rule_buy": "Supertrend Green (Buy)",
@@ -658,24 +687,94 @@ def compute_indicators(bars: list[OHLCVBar]) -> dict:
             "value": f"{last_rsi:.1f}" if last_rsi is not None else "—",
             "buy_passed": cond_rsi_buy,
             "sell_passed": cond_rsi_sell,
-            "rule_buy": "RSI > 55",
-            "rule_sell": "RSI < 45",
+            "rule_buy": f"RSI > {c4_rsi_buy:g}",
+            "rule_sell": f"RSI < {c4_rsi_sell:g}",
         },
     ]
+    # Multi-State Probabilistic Regime Model (Layer 1 Regime Filter)
+    hv_median = float(hv20.tail(min(90, len(hv20))).median()) if len(hv20) >= 15 else (last_hv20 or 20.0)
+    hv_now = float(last_hv20) if last_hv20 is not None else hv_median
+    vol_ratio_regime = hv_now / max(hv_median, 1.0)
+    adx_val = float(last_adx) if last_adx is not None else 18.0
+    chop_val = float(last_chop) if last_chop is not None else 50.0
+    bull_bias = 1.0 if (last_e20 and last_e50 and last_close > last_e20 > last_e50) else 0.4 if (last_e20 and last_close > last_e20) else 0.0
+    bear_bias = 1.0 if (last_e20 and last_e50 and last_close < last_e20 < last_e50) else 0.4 if (last_e20 and last_close < last_e20) else 0.0
+
+    score_bull = max(0.05, ((adx_val - 12.0) / 20.0 + (60.0 - chop_val) / 30.0) * (0.4 + bull_bias))
+    score_bear = max(0.05, ((adx_val - 12.0) / 20.0 + (60.0 - chop_val) / 30.0) * (0.4 + bear_bias))
+    score_chop = max(0.1, (chop_val - 40.0) / 15.0 + max(0.0, (22.0 - adx_val) / 10.0))
+    score_crash = max(0.05, (vol_ratio_regime - 1.25) * 2.0 + (1.2 if (last_roc is not None and last_roc < -4.0) else 0.0))
+
+    raw_logits = np.array([score_bull, score_bear, score_chop, score_crash], dtype=float)
+    exp_logits = np.exp(np.clip(raw_logits - np.max(raw_logits), -10.0, 10.0))
+    probs = exp_logits / float(np.sum(exp_logits))
+
+    is_crash_now = bool(vol_ratio_regime >= 1.75 and (last_roc is not None and last_roc < -4.0))
+    is_choppy_now = bool((last_chop is not None and last_chop >= 61.8) or (adx_val < 18.0 and chop_val >= 55.0))
+    if is_crash_now:
+        dominant_regime = "HIGH_VOL_CRASH"
+        regime_label = "High-Volatility Shock / Crash Risk"
+    elif is_choppy_now:
+        dominant_regime = "SIDEWAYS_CHOP"
+        regime_label = "Sideways / Range Chop"
+    elif last_e20 and last_e50 and last_close > last_e50 and adx_val >= 18.0:
+        dominant_regime = "TRENDING_BULL"
+        regime_label = "Trending Bullish Regime"
+    elif last_e20 and last_e50 and last_close < last_e50 and adx_val >= 18.0:
+        dominant_regime = "TRENDING_BEAR"
+        regime_label = "Trending Bearish Regime"
+    else:
+        dominant_regime = "SIDEWAYS_CHOP"
+        regime_label = "Transitional / Low-Edge Range"
+
+    regime_info = {
+        "state": dominant_regime,
+        "label": regime_label,
+        "is_choppy_or_crash": bool(is_choppy_now or is_crash_now),
+        "regime_gate_active": regime_gate,
+        "blocked_signals_count": blocked_signals_count,
+        "vol_expansion_ratio": round(vol_ratio_regime, 2),
+        "adx14": round(adx_val, 1),
+        "chop14": round(chop_val, 1),
+        "state_probs": {
+            "trending_bull": round(float(probs[0]) * 100.0, 1),
+            "trending_bear": round(float(probs[1]) * 100.0, 1),
+            "sideways_chop": round(float(probs[2]) * 100.0, 1),
+            "high_vol_crash": round(float(probs[3]) * 100.0, 1),
+        },
+        "recommendation": (
+            "Trend strategies muted (Choppy/High-Vol Regime): Mean Reversion or Wait in Cash."
+            if (is_choppy_now or is_crash_now)
+            else "Directional Trend Regime active — Trend & 4-in-1 Confluence setups permitted."
+        ),
+    }
+
     c4_buy_score = sum(1 for c in c4_conditions if c["buy_passed"])
     c4_sell_score = sum(1 for c in c4_conditions if c["sell_passed"])
-    c4_signal = (
+    raw_c4_signal = (
         "STRONG BUY"
         if c4_buy_score == 4
         else "STRONG SELL"
         if c4_sell_score == 4
         else "NEUTRAL (WAIT)"
     )
+    regime_blocked_now = bool(regime_gate and (is_choppy_now or is_crash_now) and raw_c4_signal != "NEUTRAL (WAIT)")
+    c4_signal = f"BLOCKED ({dominant_regime})" if regime_blocked_now else raw_c4_signal
     confluence_4in1 = {
         "signal": c4_signal,
+        "raw_signal": raw_c4_signal,
+        "regime_blocked": regime_blocked_now,
         "buy_score": c4_buy_score,
         "sell_score": c4_sell_score,
         "total_checks": 4,
+        "params": {
+            "ema_len": c4_ema_len,
+            "st_period": c4_st_period,
+            "st_mult": c4_st_mult,
+            "rsi_buy": c4_rsi_buy,
+            "rsi_sell": c4_rsi_sell,
+            "regime_gate": regime_gate,
+        },
         "conditions": c4_conditions,
     }
 
@@ -850,6 +949,7 @@ def compute_indicators(bars: list[OHLCVBar]) -> dict:
         "snapshot": snapshot,
         "interpretations": interpretations,
         "scoreboard": scoreboard,
+        "regime": regime_info,
         "confluence_4in1": confluence_4in1,
         "overlays": {
             "ema9": _series_points(ema9),
@@ -876,6 +976,8 @@ def compute_indicators(bars: list[OHLCVBar]) -> dict:
             "chandelier_short": _series_points(chandelier_short),
             "vwap": _series_points(vwap),
             "supertrend": _series_points(supertrend_line),
+            "c4_ema": _series_points(c4_ema),
+            "c4_supertrend": _series_points(c4_st_line),
             "psar": _series_points(psar_line),
             "bb_upper": _series_points(bb_upper),
             "bb_lower": _series_points(bb_lower),
@@ -935,4 +1037,5 @@ def compute_indicators(bars: list[OHLCVBar]) -> dict:
             "stddev20": _series_points(stddev20),
         },
         "signals": signals[-40:],
+        "strong_signals": strong_signals[-30:],
     }

@@ -314,6 +314,7 @@ def compute_trade_action_plan(
     controls: TradingControls,
     account_currency: str = "INR",
     fx_snapshot: dict | None = None,
+    sizing_mode: str = "risk_budget",
 ) -> dict:
     """Compute FX-converted BUY/SELL/SHORT quantity, holding time, and short-selling guidance."""
     lot = float(instrument.lot_size or 1.0)
@@ -400,13 +401,43 @@ def compute_trade_action_plan(
     is_buy = stance_label.endswith("BUY")
     is_sell = stance_label.endswith("SELL")
 
+    # Institutional Kelly Criterion Sizing Analytics (calibrated win probability + payoff R:R)
+    payoff_ratio = max(0.25, reward_per_unit / max(risk_per_unit, 1e-6))
+    if ml_prob is not None:
+        raw_p = (ml_prob / 100.0) if not is_sell else ((100.0 - ml_prob) / 100.0)
+        # Shrink slightly with confluence signal strength so noisy ML doesn't oversize
+        win_prob = min(0.72, max(0.35, 0.7 * raw_p + 0.3 * (0.5 + min(abs(confluence_score), 80) / 400.0)))
+    else:
+        win_prob = min(0.68, max(0.42, 0.50 + abs(confluence_score) / 320.0))
+
+    kelly_full_raw = max(0.0, ((win_prob * payoff_ratio) - (1.0 - win_prob)) / payoff_ratio)
+    kelly_half_raw = 0.5 * kelly_full_raw
+    # Regime dampener if market is choppy
+    chop_dampener = 0.5 if (chop is not None and chop >= 61.8) else 1.0
+    max_pos_frac = float(controls.max_position_pct) / 100.0
+    kelly_capped_frac = min(max_pos_frac, kelly_half_raw * chop_dampener)
+
+    use_half_kelly = sizing_mode == "half_kelly"
+    kelly_analysis = {
+        "sizing_mode": "half_kelly" if use_half_kelly else "risk_budget",
+        "win_prob_pct": round(win_prob * 100.0, 1),
+        "payoff_ratio": round(payoff_ratio, 2),
+        "kelly_full_pct": round(kelly_full_raw * 100.0, 2),
+        "half_kelly_pct": round(kelly_capped_frac * 100.0, 2),
+        "chop_dampener": chop_dampener,
+    }
+
     if is_buy:
         already_val = max(0.0, held_qty) * last_close
         remaining_pos_cap = max(0.0, max_pos_val - already_val)
         budget_cap = min(max_order_val, remaining_pos_cap)
-        raw_qty = min(risk_budget / risk_per_unit, budget_cap / last_close)
+        if use_half_kelly:
+            kelly_notional = eff_equity_inst * kelly_capped_frac
+            raw_qty = min(kelly_notional, budget_cap) / last_close
+        else:
+            raw_qty = min(risk_budget / risk_per_unit, budget_cap / last_close)
         rec_qty = _snap_to_lot(raw_qty, lot)
-        if rec_qty <= 0 and budget_cap >= lot * last_close:
+        if rec_qty <= 0 and budget_cap >= lot * last_close and (not use_half_kelly or kelly_capped_frac > 0):
             rec_qty = lot
         action_str = f"BUY {int(rec_qty) if rec_qty == int(rec_qty) else rec_qty} UNITS" if rec_qty > 0 else "HOLD (Max Position/Cash Cap Reached)"
     elif is_sell and held_qty > 0:
@@ -464,6 +495,7 @@ def compute_trade_action_plan(
         "ml_expected_return_pct": ml_ret,
         "hold_duration": hold_str,
         "currency_context": fx_ctx,
+        "kelly_analysis": kelly_analysis,
         "short_selling": {
             "status": short_status,
             "verdict": short_verdict,

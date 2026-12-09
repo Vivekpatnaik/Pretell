@@ -296,6 +296,7 @@ def build_deterministic_quant_proposal(
     controls: TradingControls | None = None,
     account_currency: str = "INR",
     fx_snapshot: dict | None = None,
+    sizing_mode: str = "risk_budget",
 ) -> tuple[TradeProposal, str, dict]:
     """Deterministic multi-factor + 10Y ML quantitative proposal (fallback & baseline)."""
     last_close = indicators_snapshot.get("last_close")
@@ -346,6 +347,7 @@ def build_deterministic_quant_proposal(
         controls=eff_controls,
         account_currency=account_currency,
         fx_snapshot=fx_snapshot,
+        sizing_mode=sizing_mode,
     )
     verdict["action_plan"] = action_plan
     fx_ctx = action_plan.get("currency_context") or {}
@@ -407,6 +409,7 @@ async def generate_advisory_proposal(
     controls: TradingControls | None = None,
     account_currency: str = "INR",
     fx_snapshot: dict | None = None,
+    sizing_mode: str = "risk_budget",
 ) -> tuple[TradeProposal, str, dict]:
     """Generate an advisory TradeProposal using configured free-tier AI or 10Y ML quant engine."""
     base_proposal, fallback_provider, verdict = build_deterministic_quant_proposal(
@@ -424,6 +427,7 @@ async def generate_advisory_proposal(
         controls=controls,
         account_currency=account_currency,
         fx_snapshot=fx_snapshot,
+        sizing_mode=sizing_mode,
     )
 
     settings = get_settings()

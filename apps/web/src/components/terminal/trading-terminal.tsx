@@ -15,6 +15,7 @@ import {
   ChevronDown,
   Clock,
   FlaskConical,
+  GitCompareArrows,
   Globe,
   KeyRound,
   Lock,
@@ -44,6 +45,7 @@ import {
 import { EquityChart } from "@/components/charts/equity-chart";
 import { GuidedAdvisorPanel } from "@/components/terminal/guided-advisor-panel";
 import { LiveBrokerModal } from "@/components/terminal/live-broker-modal";
+import { QuantLabPanel } from "@/components/terminal/quant-lab-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -58,6 +60,7 @@ import {
   getEngineWsUrl,
   type HeldPositionAdvice,
   type IndicatorsResponse,
+  type TwapOrderResponse,
   type Instrument,
   type MarketMoodInfo,
   type MarketScanResponse,
@@ -175,7 +178,7 @@ const SCANNER_SORT_OPTIONS = [
   { id: "ml", label: "10Y ML Probability %", icon: TrendingUp },
 ] as const;
 
-type WorkspaceTab = "ai" | "guided" | "scanner" | "indicators" | "backtest" | "portfolio" | "audit";
+type WorkspaceTab = "ai" | "guided" | "scanner" | "quant_lab" | "indicators" | "backtest" | "portfolio" | "audit";
 
 export function TradingTerminal() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -214,6 +217,24 @@ export function TradingTerminal() {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [activeOverlays, setActiveOverlays] = useState<OverlayId[]>(DEFAULT_OVERLAYS);
   const [activeOscillator, setActiveOscillator] = useState<OscillatorId>("rsi14");
+  const [confluence4Only, setConfluence4Only] = useState<boolean>(false);
+  const [c4Config, setC4Config] = useState({
+    ema_len: 200,
+    st_period: 10,
+    st_mult: 3.0,
+    rsi_buy: 55,
+    rsi_sell: 45,
+  });
+  const c4ConfigRef = useRef(c4Config);
+  c4ConfigRef.current = c4Config;
+  const [c4SettingsOpen, setC4SettingsOpen] = useState(false);
+  const [pineCopied, setPineCopied] = useState(false);
+  const [regimeGate, setRegimeGate] = useState(false);
+  const regimeGateRef = useRef(regimeGate);
+  regimeGateRef.current = regimeGate;
+  const [sizingMode, setSizingMode] = useState<"risk_budget" | "half_kelly">("risk_budget");
+  const sizingModeRef = useRef(sizingMode);
+  sizingModeRef.current = sizingMode;
 
   const [quote, setQuote] = useState<QuoteResponse | null>(null);
   const [series, setSeries] = useState<MarketSeriesResponse | null>(null);
@@ -285,6 +306,10 @@ export function TradingTerminal() {
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [lastOrderResult, setLastOrderResult] = useState<OrderRecord | null>(null);
+  const [twapEnabled, setTwapEnabled] = useState(false);
+  const [twapSlices, setTwapSlices] = useState<number>(4);
+  const [twapDuration, setTwapDuration] = useState<number>(30);
+  const [twapResult, setTwapResult] = useState<TwapOrderResponse | null>(null);
 
   const [loadingMarket, setLoadingMarket] = useState(false);
   const [loadingAi, setLoadingAi] = useState(false);
@@ -486,7 +511,10 @@ export function TradingTerminal() {
         const [q, s, ind, sess] = await Promise.all([
           engineApi.getQuote(symbol, forceRefresh),
           engineApi.getOhlcv(symbol, tf, 180, forceRefresh),
-          engineApi.getIndicators(symbol, tf),
+          engineApi.getIndicators(symbol, tf, {
+            ...c4ConfigRef.current,
+            regime_gate: regimeGateRef.current,
+          }),
           engineApi.getMarketSession(symbol).catch(() => null),
         ]);
         setQuote(q);
@@ -506,7 +534,10 @@ export function TradingTerminal() {
         // Automatically compute real-time AI BUY / SELL / HOLD verdict when bars exist
         if (s.bars && s.bars.length >= 15) {
           const [propRes, newsRes, fundRes] = await Promise.allSettled([
-            engineApi.proposeTrade(symbol, h, tf),
+            engineApi.proposeTrade(symbol, h, tf, {
+              sizing_mode: sizingModeRef.current,
+              regime_gate: regimeGateRef.current,
+            }),
             engineApi.getNews(symbol),
             engineApi.getFundamentals(symbol),
           ]);
@@ -1089,6 +1120,9 @@ export function TradingTerminal() {
         fee_bps: backtestFeeBps,
         slippage_bps: 5,
         compare_all: compareAll,
+        ...(chosenStrategy === "supertrend_macd_rsi_ema200"
+          ? { params: c4ConfigRef.current }
+          : {}),
       });
       setBacktestResult(res);
       if (compareAll && res.strategy_name) {
@@ -1142,20 +1176,43 @@ export function TradingTerminal() {
         approvalToken = approval.approval_token;
       }
 
-      const res = await engineApi.submitOrder({
-        canonical_symbol: selectedSymbol,
-        mode: executionMode,
-        side,
-        order_type: orderType,
-        quantity: qtyNum,
-        limit_price: limitNum,
-        reference_price: quote?.price ?? limitNum,
-        stop_loss: Number.isFinite(slNum) && (slNum ?? 0) > 0 ? slNum : undefined,
-        take_profit: Number.isFinite(tpNum) && (tpNum ?? 0) > 0 ? tpNum : undefined,
-        idempotency_key: idempotencyKey,
-        approval_token: approvalToken,
-      });
-      setLastOrderResult(res);
+      if (twapEnabled && executionMode === "paper" && qtyNum >= 2) {
+        const twapRes = await engineApi.submitTwapOrder({
+          canonical_symbol: selectedSymbol,
+          mode: "paper",
+          side,
+          order_type: orderType,
+          total_quantity: qtyNum,
+          slices: twapSlices,
+          duration_minutes: twapDuration,
+          limit_price: limitNum,
+          reference_price: quote?.price ?? limitNum,
+          stop_loss: Number.isFinite(slNum) && (slNum ?? 0) > 0 ? slNum : undefined,
+          take_profit: Number.isFinite(tpNum) && (tpNum ?? 0) > 0 ? tpNum : undefined,
+          idempotency_key: idempotencyKey,
+          execute_now: true,
+        });
+        setTwapResult(twapRes);
+        if (twapRes.executed_orders.length > 0) {
+          setLastOrderResult(twapRes.executed_orders[twapRes.executed_orders.length - 1]);
+        }
+      } else {
+        setTwapResult(null);
+        const res = await engineApi.submitOrder({
+          canonical_symbol: selectedSymbol,
+          mode: executionMode,
+          side,
+          order_type: orderType,
+          quantity: qtyNum,
+          limit_price: limitNum,
+          reference_price: quote?.price ?? limitNum,
+          stop_loss: Number.isFinite(slNum) && (slNum ?? 0) > 0 ? slNum : undefined,
+          take_profit: Number.isFinite(tpNum) && (tpNum ?? 0) > 0 ? tpNum : undefined,
+          idempotency_key: idempotencyKey,
+          approval_token: approvalToken,
+        });
+        setLastOrderResult(res);
+      }
       setIdempotencyKey(
         typeof crypto !== "undefined" ? crypto.randomUUID() : `idem-${Date.now()}`
       );
@@ -2419,23 +2476,45 @@ export function TradingTerminal() {
                       <div className="relative" ref={menuRef}>
                         <Button
                           size="sm"
-                          variant={
-                            activeOverlays.includes("ema200") &&
-                            activeOverlays.includes("supertrend") &&
-                            activeOverlays.includes("signals")
-                              ? "default"
-                              : "outline"
-                          }
+                          variant={regimeGate ? "default" : "outline"}
                           onClick={() => {
-                            setActiveOverlays(CONFLUENCE_4IN1_OVERLAYS);
-                            setActiveOscillator("macd");
+                            const nextGate = !regimeGate;
+                            regimeGateRef.current = nextGate;
+                            setRegimeGate(nextGate);
+                            void engineApi
+                              .getIndicators(selectedSymbol, timeframe, {
+                                ...c4ConfigRef.current,
+                                regime_gate: nextGate,
+                              })
+                              .then((indRes) => setIndicators(indRes))
+                              .catch(() => {});
+                          }}
+                          title="Layer-1 Regime Gate: Sideways/Choppy regime mein false 4-in-1 trend signals auto-block karein"
+                          className="gap-1.5"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          {regimeGate ? "Regime Gate: ON" : "Regime Gate"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={confluence4Only ? "default" : "outline"}
+                          onClick={() => {
+                            if (confluence4Only) {
+                              setConfluence4Only(false);
+                              setActiveOverlays(DEFAULT_OVERLAYS);
+                              setActiveOscillator("rsi14");
+                            } else {
+                              setConfluence4Only(true);
+                              setActiveOverlays(CONFLUENCE_4IN1_OVERLAYS);
+                              setActiveOscillator("macd");
+                            }
                             setIndicatorsMenuOpen(false);
                           }}
-                          title="Apply Supertrend + 200 EMA + MACD + RSI Strong Signal preset"
+                          title="All-in-One: Strong Buy/Sell sirf tab dikhega jab 200 EMA + Supertrend + MACD + RSI sab agree hon"
                           className="gap-1.5"
                         >
                           <Sparkles className="h-3.5 w-3.5" />
-                          4-in-1 Confluence
+                          {confluence4Only ? "4-in-1 Filter: ON" : "4-in-1 Confluence"}
                         </Button>
                         <Button
                           size="sm"
@@ -2455,6 +2534,7 @@ export function TradingTerminal() {
                               <div className="flex gap-2 text-[11px]">
                                 <button
                                   onClick={() => {
+                                    setConfluence4Only(true);
                                     setActiveOverlays(CONFLUENCE_4IN1_OVERLAYS);
                                     setActiveOscillator("macd");
                                   }}
@@ -2472,6 +2552,7 @@ export function TradingTerminal() {
                                 </button>
                                 <button
                                   onClick={() => {
+                                    setConfluence4Only(false);
                                     setActiveOverlays(DEFAULT_OVERLAYS);
                                     setActiveOscillator("rsi14");
                                   }}
@@ -2622,6 +2703,252 @@ export function TradingTerminal() {
                   </div>
                 )}
 
+                {indicators?.confluence_4in1 && (
+                  <div className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-2 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[var(--foreground)]">4-in-1 Sync:</span>
+                        <Badge
+                          variant={
+                            indicators.confluence_4in1.signal === "STRONG BUY"
+                              ? "default"
+                              : indicators.confluence_4in1.signal === "STRONG SELL"
+                                ? "danger"
+                                : "warning"
+                          }
+                        >
+                          {indicators.confluence_4in1.signal}
+                        </Badge>
+                        {indicators.regime && (
+                          <Badge
+                            variant={
+                              indicators.regime.is_choppy_or_crash
+                                ? "warning"
+                                : indicators.regime.state === "TRENDING_BULL"
+                                  ? "default"
+                                  : "danger"
+                            }
+                            title={`Bull ${indicators.regime.state_probs.trending_bull}% · Bear ${indicators.regime.state_probs.trending_bear}% · Chop ${indicators.regime.state_probs.sideways_chop}% · VolShock ${indicators.regime.state_probs.high_vol_crash}%`}
+                          >
+                            Regime: {indicators.regime.state.replace("_", " ")}
+                          </Badge>
+                        )}
+                        {indicators.confluence_4in1.conditions.map((c) => (
+                          <span
+                            key={c.id}
+                            title={`${c.name}: ${c.value}`}
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                              c.buy_passed
+                                ? "border-emerald-600/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                : c.sell_passed
+                                  ? "border-red-600/40 bg-red-500/10 text-red-700 dark:text-red-300"
+                                  : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]"
+                            }`}
+                          >
+                            {c.buy_passed ? "▲" : c.sell_passed ? "▼" : "•"}{" "}
+                            {c.id === "ema200"
+                              ? `${indicators.confluence_4in1?.params?.ema_len ?? 200} EMA`
+                              : c.id === "supertrend"
+                                ? `ST(${indicators.confluence_4in1?.params?.st_period ?? 10},${indicators.confluence_4in1?.params?.st_mult ?? 3})`
+                                : c.id === "macd"
+                                  ? "MACD"
+                                  : `RSI ${indicators.confluence_4in1?.params?.rsi_buy ?? 55}/${indicators.confluence_4in1?.params?.rsi_sell ?? 45}`}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setC4SettingsOpen((v) => !v)}
+                          className="font-semibold text-sky-700 hover:underline dark:text-sky-400"
+                        >
+                          {c4SettingsOpen ? "Hide Tuning" : "Tune / Pine Script"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfluence4Only(true);
+                            setActiveOverlays(CONFLUENCE_4IN1_OVERLAYS);
+                            setActiveOscillator("macd");
+                            setActiveTab("backtest");
+                            void handleRunBacktest("supertrend_macd_rsi_ema200", false);
+                          }}
+                          className="font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
+                        >
+                          Backtest 4-in-1 →
+                        </button>
+                      </div>
+                    </div>
+
+                    {c4SettingsOpen && (
+                      <div className="space-y-2 border-t border-[var(--border)] pt-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] font-semibold uppercase text-[var(--muted-foreground)]">
+                            Timeframe Presets:
+                          </span>
+                          {[
+                            {
+                              label: "5m/15m Intraday (Strict 55/45)",
+                              cfg: { ema_len: 200, st_period: 10, st_mult: 3.0, rsi_buy: 55, rsi_sell: 45 },
+                            },
+                            {
+                              label: "1H/1D Swing (Balanced 50/50)",
+                              cfg: { ema_len: 200, st_period: 10, st_mult: 3.0, rsi_buy: 50, rsi_sell: 50 },
+                            },
+                            {
+                              label: "Fast EMA50 (ST 2.5)",
+                              cfg: { ema_len: 50, st_period: 10, st_mult: 2.5, rsi_buy: 50, rsi_sell: 50 },
+                            },
+                          ].map((preset) => (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => {
+                                c4ConfigRef.current = preset.cfg;
+                                setC4Config(preset.cfg);
+                                setConfluence4Only(true);
+                                setActiveOverlays(CONFLUENCE_4IN1_OVERLAYS);
+                                setActiveOscillator("macd");
+                                void engineApi
+                                  .getIndicators(selectedSymbol, timeframe, preset.cfg)
+                                  .then((indRes) => setIndicators(indRes))
+                                  .catch(() => {});
+                              }}
+                              className="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[10px] font-medium hover:border-emerald-600"
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                          <div>
+                            <label className="text-[10px] text-[var(--muted-foreground)]">EMA Len</label>
+                            <input
+                              type="number"
+                              min={10}
+                              max={300}
+                              value={c4Config.ema_len}
+                              onChange={(e) =>
+                                setC4Config((p) => ({ ...p, ema_len: Math.max(10, Number(e.target.value) || 200) }))
+                              }
+                              className="w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[11px]"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-[var(--muted-foreground)]">ST ATR</label>
+                            <input
+                              type="number"
+                              min={3}
+                              max={50}
+                              value={c4Config.st_period}
+                              onChange={(e) =>
+                                setC4Config((p) => ({ ...p, st_period: Math.max(3, Number(e.target.value) || 10) }))
+                              }
+                              className="w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[11px]"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-[var(--muted-foreground)]">ST Factor</label>
+                            <input
+                              type="number"
+                              step="0.5"
+                              min={0.5}
+                              max={10}
+                              value={c4Config.st_mult}
+                              onChange={(e) =>
+                                setC4Config((p) => ({ ...p, st_mult: Math.max(0.5, Number(e.target.value) || 3) }))
+                              }
+                              className="w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[11px]"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-[var(--muted-foreground)]">RSI Buy &gt;</label>
+                            <input
+                              type="number"
+                              min={40}
+                              max={85}
+                              value={c4Config.rsi_buy}
+                              onChange={(e) =>
+                                setC4Config((p) => ({ ...p, rsi_buy: Math.max(40, Number(e.target.value) || 55) }))
+                              }
+                              className="w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[11px]"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-[var(--muted-foreground)]">RSI Sell &lt;</label>
+                            <input
+                              type="number"
+                              min={15}
+                              max={60}
+                              value={c4Config.rsi_sell}
+                              onChange={(e) =>
+                                setC4Config((p) => ({ ...p, rsi_sell: Math.min(60, Number(e.target.value) || 45) }))
+                              }
+                              className="w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[11px]"
+                            />
+                          </div>
+                          <div className="flex items-end gap-1">
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                c4ConfigRef.current = c4Config;
+                                setConfluence4Only(true);
+                                setActiveOverlays(CONFLUENCE_4IN1_OVERLAYS);
+                                setActiveOscillator("macd");
+                                void engineApi
+                                  .getIndicators(selectedSymbol, timeframe, c4Config)
+                                  .then((indRes) => setIndicators(indRes))
+                                  .catch(() => {});
+                              }}
+                              className="w-full text-[11px]"
+                            >
+                              Apply
+                            </Button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <span className="text-[10px] text-[var(--muted-foreground)]">
+                            TradingView Pine Script v5 bhi inhi exact settings ke saath copy kar sakte hain:
+                          </span>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              const pine = `//@version=5
+indicator("4-in-1 Confluence (Supertrend + MACD + RSI + ${c4Config.ema_len} EMA)", overlay=true)
+emaLen = input.int(${c4Config.ema_len}, "EMA Trend Length")
+stAtr = input.int(${c4Config.st_period}, "Supertrend ATR")
+stFactor = input.float(${c4Config.st_mult}, "Supertrend Factor", step=0.1)
+rsiBuy = input.float(${c4Config.rsi_buy}, "RSI Strong Buy Min")
+rsiSell = input.float(${c4Config.rsi_sell}, "RSI Strong Sell Max")
+emaTrend = ta.ema(close, emaLen)
+[stLine, stDir] = ta.supertrend(stFactor, stAtr)
+[macdLine, sigLine, _] = ta.macd(close, 12, 26, 9)
+rsiVal = ta.rsi(close, 14)
+strongBuy = close > emaTrend and stDir < 0 and macdLine > sigLine and rsiVal > rsiBuy
+strongSell = close < emaTrend and stDir > 0 and macdLine < sigLine and rsiVal < rsiSell
+plot(emaTrend, title="EMA", color=color.indigo, linewidth=2)
+plot(stLine, title="Supertrend", color=stDir < 0 ? color.green : color.red, linewidth=2)
+plotshape(strongBuy and not strongBuy[1], style=shape.labelup, location=location.belowbar, color=color.green, textcolor=color.white, text="STRONG BUY", size=size.small)
+plotshape(strongSell and not strongSell[1], style=shape.labeldown, location=location.abovebar, color=color.red, textcolor=color.white, text="STRONG SELL", size=size.small)
+alertcondition(strongBuy and not strongBuy[1], title="Strong Buy", message="{{ticker}} Strong Buy")
+alertcondition(strongSell and not strongSell[1], title="Strong Sell", message="{{ticker}} Strong Sell")`;
+                              void navigator.clipboard?.writeText(pine).then(() => {
+                                setPineCopied(true);
+                                setTimeout(() => setPineCopied(false), 2500);
+                              });
+                            }}
+                          >
+                            {pineCopied ? "✅ Pine Script Copied!" : "Copy Pine Script v5"}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <CandlestickChart
                   bars={series?.bars || []}
                   liveBar={liveBar}
@@ -2629,7 +2956,12 @@ export function TradingTerminal() {
                   snapshot={snap}
                   overlays={indicators?.overlays}
                   oscillators={indicators?.oscillators}
-                  signals={indicators?.signals}
+                  signals={
+                    confluence4Only
+                      ? indicators?.strong_signals || indicators?.signals
+                      : indicators?.signals
+                  }
+                  strongOnlySignals={confluence4Only}
                   supportLevel={snap?.support_1}
                   resistanceLevel={snap?.resistance_1}
                   fib382={snap?.fib_382}
@@ -2802,6 +3134,7 @@ export function TradingTerminal() {
                     { id: "ai", label: "AI Verdict & Checklist", icon: Bot },
                     { id: "guided", label: "AI Q&A Advisor", icon: Sparkles },
                     { id: "scanner", label: "AI Market Scanner", icon: Radar },
+                    { id: "quant_lab", label: "Quant Lab (Pairs & Options)", icon: GitCompareArrows },
                     ...(uiMode === "pro"
                       ? [{ id: "indicators", label: `All Indicators (${scoreboard.length})`, icon: SlidersHorizontal }]
                       : []),
@@ -2834,6 +3167,18 @@ export function TradingTerminal() {
               </CardHeader>
 
               <CardContent className="pt-4">
+                {activeTab === "quant_lab" && (
+                  <QuantLabPanel
+                    selectedSymbol={selectedSymbol}
+                    selectedCountry={selectedCountry}
+                    liveSpot={quote?.price}
+                    liveHv20={indicators?.snapshot?.hv20}
+                    onSelectSymbol={(sym) => {
+                      setSelectedSymbol(sym);
+                    }}
+                  />
+                )}
+
                 {activeTab === "guided" && (
                   <GuidedAdvisorPanel
                     portfolio={portfolio}
@@ -2861,13 +3206,40 @@ export function TradingTerminal() {
                           </button>
                         ))}
                       </div>
-                      <Button
-                        size="sm"
-                        onClick={() => loadMarketAndVerdict(selectedSymbol, timeframe, horizon, true)}
-                        disabled={loadingAi}
-                      >
-                        {loadingAi ? "Analyzing..." : "Refresh Real-Time Verdict"}
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center rounded-md border border-[var(--border)] bg-[var(--surface-alt)] p-0.5 text-[11px]">
+                          {(
+                            [
+                              { id: "risk_budget", label: "1.5% Risk" },
+                              { id: "half_kelly", label: "Half-Kelly AI" },
+                            ] as const
+                          ).map((sm) => (
+                            <button
+                              key={sm.id}
+                              type="button"
+                              onClick={() => {
+                                sizingModeRef.current = sm.id;
+                                setSizingMode(sm.id);
+                                void loadMarketAndVerdict(selectedSymbol, timeframe, horizon, true);
+                              }}
+                              className={`rounded px-2 py-0.5 font-semibold transition ${
+                                sizingMode === sm.id
+                                  ? "bg-emerald-600 text-white"
+                                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                              }`}
+                            >
+                              {sm.label}
+                            </button>
+                          ))}
+                        </div>
+                        <Button
+                          size="sm"
+                          onClick={() => loadMarketAndVerdict(selectedSymbol, timeframe, horizon, true)}
+                          disabled={loadingAi}
+                        >
+                          {loadingAi ? "Analyzing..." : "Refresh Real-Time Verdict"}
+                        </Button>
+                      </div>
                     </div>
 
                     {indicators?.confluence_4in1 && (
@@ -3099,6 +3471,21 @@ export function TradingTerminal() {
                                 </div>
                               </div>
                             </div>
+
+                            {proposal.action_plan.kelly_analysis && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-indigo-500/30 bg-indigo-500/5 px-2.5 py-1.5 text-[11px]">
+                                <span>
+                                  <strong>Kelly Sizing Engine ({proposal.action_plan.kelly_analysis.sizing_mode === "half_kelly" ? "Half-Kelly Active" : "1.5% Risk Active"}):</strong>{" "}
+                                  Win Prob <span className="font-mono font-bold">{proposal.action_plan.kelly_analysis.win_prob_pct}%</span> · Payoff R:R{" "}
+                                  <span className="font-mono font-bold">{proposal.action_plan.kelly_analysis.payoff_ratio}:1</span>
+                                </span>
+                                <span className="font-mono">
+                                  Full Kelly {proposal.action_plan.kelly_analysis.kelly_full_pct}% · Safe Half-Kelly{" "}
+                                  <strong>{proposal.action_plan.kelly_analysis.half_kelly_pct}%</strong>
+                                  {proposal.action_plan.kelly_analysis.chop_dampener < 1 ? " (Chop 0.5x Dampened)" : ""}
+                                </span>
+                              </div>
+                            )}
 
                             <p className="text-[11px] text-[var(--muted-foreground)]">
                               <strong>Short-Selling Note:</strong> {proposal.action_plan.short_selling.verdict}
@@ -4847,6 +5234,60 @@ export function TradingTerminal() {
                             (side === "SELL" && Number(limitPrice) <= quote.price)
                             ? "Marketable — fills immediately at live market price."
                             : `Resting Limit — stays OPEN & auto-fills when live price reaches ${limitPrice}.`}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Institutional TWAP Order Slicer (Paper Mode) */}
+                  {!isLiveMode && (
+                    <div className="space-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-2.5 text-[11px]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[var(--foreground)]">
+                          TWAP Execution Slicer
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setTwapEnabled((v) => !v)}
+                          className={`rounded px-2 py-0.5 text-[10px] font-bold transition ${
+                            twapEnabled
+                              ? "bg-emerald-600 text-white"
+                              : "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]"
+                          }`}
+                        >
+                          {twapEnabled ? "TWAP ON" : "Direct Order"}
+                        </button>
+                      </div>
+                      {twapEnabled && (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <div>
+                            <label className="text-[10px] text-[var(--muted-foreground)]">Slices (2–12)</label>
+                            <input
+                              type="number"
+                              min={2}
+                              max={12}
+                              value={twapSlices}
+                              onChange={(e) => setTwapSlices(Math.min(12, Math.max(2, Number(e.target.value) || 4)))}
+                              className="w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[11px]"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] text-[var(--muted-foreground)]">Window (min)</label>
+                            <input
+                              type="number"
+                              min={5}
+                              max={240}
+                              value={twapDuration}
+                              onChange={(e) => setTwapDuration(Math.min(240, Math.max(5, Number(e.target.value) || 30)))}
+                              className="w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[11px]"
+                            />
+                          </div>
+                        </div>
+                      )}
+                      {twapResult && twapResult.executed && (
+                        <div className="rounded border border-emerald-500/30 bg-emerald-500/5 px-2 py-1 text-[10px] text-emerald-700 dark:text-emerald-300">
+                          TWAP Executed: {twapResult.executed_orders.length}/{twapResult.plan.slices_count} slices · Est. Slippage Saved:{" "}
+                          {twapResult.plan.est_slippage_reduction_bps} bps
                         </div>
                       )}
                     </div>

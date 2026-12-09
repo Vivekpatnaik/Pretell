@@ -196,8 +196,11 @@ def _generate_strategy_signals(df: pd.DataFrame, strategy_name: str, cfg: dict) 
         return np.array(sig_list, dtype=int)
 
     if strategy_name == "supertrend_macd_rsi_ema200":
-        ema200 = close.ewm(span=200, adjust=False).mean()
-        st_dir = _compute_supertrend_direction(df, period=10, mult=3.0)
+        ema_len = max(10, int(cfg.get("ema_len", 200)))
+        st_period = max(3, int(cfg.get("st_period", 10)))
+        st_mult = max(0.5, float(cfg.get("st_mult", 3.0)))
+        ema_trend = close.ewm(span=ema_len, adjust=False).mean()
+        st_dir = _compute_supertrend_direction(df, period=st_period, mult=st_mult)
         macd_line = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
         signal_line = macd_line.ewm(span=9, adjust=False).mean()
         rsi = _compute_rsi(close, period=14)
@@ -206,7 +209,7 @@ def _generate_strategy_signals(df: pd.DataFrame, strategy_name: str, cfg: dict) 
 
         pos = 0
         sig_list = []
-        for c, e200, st, m_val, s_val, r_val in zip(close, ema200, st_dir, macd_line, signal_line, rsi):
+        for c, e200, st, m_val, s_val, r_val in zip(close, ema_trend, st_dir, macd_line, signal_line, rsi):
             strong_buy = (c > e200) and (st == 1) and (m_val > s_val) and (r_val > rsi_buy)
             strong_sell = (c < e200) and (st == 0) and (m_val < s_val) and (r_val < rsi_sell)
             if pos == 0 and strong_buy:

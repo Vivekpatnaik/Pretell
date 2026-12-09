@@ -342,6 +342,8 @@ export interface IndicatorsResponse {
     chandelier_short?: IndicatorPoint[];
     vwap?: IndicatorPoint[];
     supertrend?: IndicatorPoint[];
+    c4_ema?: IndicatorPoint[];
+    c4_supertrend?: IndicatorPoint[];
     psar?: IndicatorPoint[];
     bb_upper?: IndicatorPoint[];
     bb_lower?: IndicatorPoint[];
@@ -401,11 +403,39 @@ export interface IndicatorsResponse {
     stddev20?: IndicatorPoint[];
   };
   signals?: SignalMarker[];
+  strong_signals?: SignalMarker[];
+  regime?: {
+    state: "TRENDING_BULL" | "TRENDING_BEAR" | "SIDEWAYS_CHOP" | "HIGH_VOL_CRASH";
+    label: string;
+    is_choppy_or_crash: boolean;
+    regime_gate_active: boolean;
+    blocked_signals_count: number;
+    vol_expansion_ratio: number;
+    adx14: number;
+    chop14: number;
+    state_probs: {
+      trending_bull: number;
+      trending_bear: number;
+      sideways_chop: number;
+      high_vol_crash: number;
+    };
+    recommendation: string;
+  };
   confluence_4in1?: {
-    signal: "STRONG BUY" | "STRONG SELL" | "NEUTRAL (WAIT)";
+    signal: string;
+    raw_signal?: "STRONG BUY" | "STRONG SELL" | "NEUTRAL (WAIT)";
+    regime_blocked?: boolean;
     buy_score: number;
     sell_score: number;
     total_checks: number;
+    params?: {
+      ema_len: number;
+      st_period: number;
+      st_mult: number;
+      rsi_buy: number;
+      rsi_sell: number;
+      regime_gate?: boolean;
+    };
     conditions: Array<{
       id: string;
       name: string;
@@ -493,12 +523,21 @@ export interface TradeProposalResponse {
     ml_expected_return_pct?: number | null;
     hold_duration: string;
     currency_context?: CurrencyContext;
+    kelly_analysis?: {
+      sizing_mode: "risk_budget" | "half_kelly";
+      win_prob_pct: number;
+      payoff_ratio: number;
+      kelly_full_pct: number;
+      half_kelly_pct: number;
+      chop_dampener: number;
+    };
     short_selling: {
       status: string;
       verdict: string;
     };
   };
   scoreboard?: IndicatorScoreItem[];
+  regime?: IndicatorsResponse["regime"];
   mtf_confluence?: MTFConfluenceSummary;
   market_mood?: MarketMoodInfo;
   pre_trade_checklist?: PreTradeChecklist;
@@ -508,6 +547,132 @@ export interface TradeProposalResponse {
   is_delayed: boolean;
   analyzed_at?: string;
   market_session?: MarketSessionStatus;
+}
+
+export interface PairAnalysisResponse {
+  available: boolean;
+  reason?: string;
+  symbol_a: string;
+  symbol_b: string;
+  name_a?: string;
+  name_b?: string;
+  currency_a?: string;
+  currency_b?: string;
+  sector?: string;
+  country?: string;
+  aligned_bars?: number;
+  price_a?: number;
+  price_b?: number;
+  hedge_ratio_beta?: number;
+  correlation_full?: number;
+  correlation_30?: number;
+  current_zscore?: number;
+  z_entry_threshold?: number;
+  z_exit_threshold?: number;
+  half_life_bars?: number | null;
+  cointegration_quality?: string;
+  signal?: string;
+  direction?: "LONG_SPREAD" | "SHORT_SPREAD" | "NEUTRAL" | "WATCH";
+  rationale?: string;
+  leg_sizing?: {
+    capital_total: number;
+    leg_a_qty: number;
+    leg_a_notional: number;
+    leg_b_qty: number;
+    leg_b_notional: number;
+  };
+  spread_backtest?: {
+    trades: number;
+    win_rate_pct: number;
+    total_return_pct: number;
+    max_drawdown_pct: number;
+  };
+  series?: Array<{
+    time: number;
+    zscore: number;
+    spread_pct: number;
+    price_a: number;
+    price_b: number;
+  }>;
+}
+
+export interface PairsScanResponse {
+  country: string;
+  timeframe: string;
+  pairs_scanned: number;
+  active_signals: number;
+  pairs: PairAnalysisResponse[];
+}
+
+export interface BlackScholesResponse {
+  canonical_symbol?: string | null;
+  currency?: string;
+  option_type: "CE" | "PE";
+  option_label: string;
+  moneyness: "ATM" | "ITM" | "OTM";
+  spot: number;
+  strike: number;
+  days_to_expiry: number;
+  volatility_pct: number;
+  risk_free_rate_pct: number;
+  lot_size: number;
+  fair_value: number;
+  other_leg_fair_value: number;
+  straddle_fair_value: number;
+  intrinsic_value: number;
+  time_value: number;
+  market_price: number | null;
+  implied_volatility_pct: number | null;
+  mispricing_diff: number | null;
+  mispricing_pct: number | null;
+  edge_verdict: string;
+  edge_detail: string;
+  greeks: {
+    delta: number;
+    gamma: number;
+    theta_daily: number;
+    vega_per_1pct: number;
+    rho_per_1pct: number;
+  };
+  delta_neutral_hedge: {
+    hedge_units_per_1_lot: number;
+    hedge_units_per_10_lots: number;
+    hedge_action: string;
+  };
+  expected_move_1sd: {
+    points: number;
+    lower_bound: number;
+    upper_bound: number;
+  };
+  payoff_curve: Array<{
+    spot: number;
+    expiry_pnl_lot: number;
+    current_bs_pnl_lot: number;
+    delta: number;
+  }>;
+}
+
+export interface TwapOrderResponse {
+  plan: {
+    canonical_symbol: string;
+    side: "BUY" | "SELL";
+    order_type: "MARKET" | "LIMIT";
+    total_quantity: number;
+    total_notional: number;
+    slices_count: number;
+    duration_minutes: number;
+    interval_minutes: number;
+    est_slippage_reduction_bps: number;
+    schedule: Array<{
+      slice_index: number;
+      quantity: number;
+      estimated_notional: number;
+      scheduled_utc: string;
+      offset_minutes: number;
+    }>;
+  };
+  executed: boolean;
+  executed_orders: OrderRecord[];
 }
 
 export interface BacktestLeaderboardRow {
@@ -812,16 +977,31 @@ export interface GuidedAdvisorResponse {
   honest_disclaimer: string;
 }
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_ENGINE_API_URL || "http://127.0.0.1:8000";
+function getApiBase(): string {
+  if (typeof window !== "undefined") {
+    const win = window as unknown as { __PRETELL_ENGINE_URL__?: string };
+    if (win.__PRETELL_ENGINE_URL__) {
+      return win.__PRETELL_ENGINE_URL__.replace(/\/+$/, "");
+    }
+    try {
+      const q = new URLSearchParams(window.location.search).get("engineUrl");
+      if (q && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(q)) {
+        return q.replace(/\/+$/, "");
+      }
+    } catch {
+      // ignore URL parse error
+    }
+  }
+  return (process.env.NEXT_PUBLIC_ENGINE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+}
 
 export function getEngineWsUrl(symbol: string, timeframe = "1d"): string {
-  const wsBase = API_BASE.replace(/^http/i, "ws");
+  const wsBase = getApiBase().replace(/^http/i, "ws");
   return `${wsBase}/v1/market/ws/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}`;
 }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -861,8 +1041,7 @@ export const engineApi = {
 
   getCountryDirectory: (countryCode: string, offset = 0, limit = 250, exchange?: string) =>
     apiFetch<DirectoryResponse>(
-      `/v1/instruments/directory/${encodeURIComponent(countryCode)}?offset=${offset}&limit=${limit}${
-        exchange ? `&exchange=${encodeURIComponent(exchange)}` : ""
+      `/v1/instruments/directory/${encodeURIComponent(countryCode)}?offset=${offset}&limit=${limit}${exchange ? `&exchange=${encodeURIComponent(exchange)}` : ""
       }`
     ),
 
@@ -875,8 +1054,7 @@ export const engineApi = {
 
   searchInstruments: (query: string, country?: string) =>
     apiFetch<Instrument[]>(
-      `/v1/instruments/search?q=${encodeURIComponent(query)}&limit=16${
-        country && country !== "ALL" ? `&country=${encodeURIComponent(country)}` : ""
+      `/v1/instruments/search?q=${encodeURIComponent(query)}&limit=16${country && country !== "ALL" ? `&country=${encodeURIComponent(country)}` : ""
       }`
     ),
 
@@ -922,10 +1100,29 @@ export const engineApi = {
       )}&limit=${limit}${refresh ? "&refresh=true" : ""}`
     ),
 
-  getIndicators: (symbol: string, timeframe = "1d") =>
-    apiFetch<IndicatorsResponse>(
-      `/v1/analysis/indicators/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}`
-    ),
+  getIndicators: (
+    symbol: string,
+    timeframe = "1d",
+    c4Params?: {
+      ema_len?: number;
+      st_period?: number;
+      st_mult?: number;
+      rsi_buy?: number;
+      rsi_sell?: number;
+      regime_gate?: boolean;
+    }
+  ) => {
+    const qs = new URLSearchParams({ timeframe });
+    if (c4Params?.ema_len) qs.set("c4_ema_len", String(c4Params.ema_len));
+    if (c4Params?.st_period) qs.set("c4_st_period", String(c4Params.st_period));
+    if (c4Params?.st_mult) qs.set("c4_st_mult", String(c4Params.st_mult));
+    if (c4Params?.rsi_buy) qs.set("c4_rsi_buy", String(c4Params.rsi_buy));
+    if (c4Params?.rsi_sell) qs.set("c4_rsi_sell", String(c4Params.rsi_sell));
+    if (c4Params?.regime_gate !== undefined) qs.set("regime_gate", String(c4Params.regime_gate));
+    return apiFetch<IndicatorsResponse>(
+      `/v1/analysis/indicators/${encodeURIComponent(symbol)}?${qs.toString()}`
+    );
+  },
 
   getFundamentals: (symbol: string) =>
     apiFetch<{
@@ -953,11 +1150,52 @@ export const engineApi = {
   proposeTrade: (
     symbol: string,
     horizon: "intraday" | "swing" | "long_term",
-    timeframe = "1d"
+    timeframe = "1d",
+    opts?: { sizing_mode?: "risk_budget" | "half_kelly"; regime_gate?: boolean }
   ) =>
     apiFetch<TradeProposalResponse>("/v1/analysis/propose", {
       method: "POST",
-      body: JSON.stringify({ canonical_symbol: symbol, horizon, timeframe }),
+      body: JSON.stringify({
+        canonical_symbol: symbol,
+        horizon,
+        timeframe,
+        sizing_mode: opts?.sizing_mode ?? "risk_budget",
+        regime_gate: opts?.regime_gate ?? false,
+      }),
+    }),
+
+  scanPairs: (country: string, timeframe = "1d", lookback = 120, zEntry = 2.0) =>
+    apiFetch<PairsScanResponse>(
+      `/v1/analysis/pairs/scan?country=${encodeURIComponent(country)}&timeframe=${encodeURIComponent(timeframe)}&lookback=${lookback}&z_entry=${zEntry}`
+    ),
+
+  analyzePair: (
+    symbolA: string,
+    symbolB: string,
+    timeframe = "1d",
+    lookback = 120,
+    zEntry = 2.0,
+    capital = 100000
+  ) =>
+    apiFetch<PairAnalysisResponse>(
+      `/v1/analysis/pairs/analyze?symbol_a=${encodeURIComponent(symbolA)}&symbol_b=${encodeURIComponent(symbolB)}&timeframe=${encodeURIComponent(timeframe)}&lookback=${lookback}&z_entry=${zEntry}&capital=${capital}`
+    ),
+
+  priceBlackScholes: (payload: {
+    canonical_symbol?: string;
+    spot?: number;
+    strike: number;
+    days_to_expiry: number;
+    volatility_pct?: number;
+    risk_free_rate_pct?: number;
+    dividend_yield_pct?: number;
+    option_type: "CE" | "PE";
+    market_price?: number;
+    lot_size: number;
+  }) =>
+    apiFetch<BlackScholesResponse>("/v1/analysis/options/pricer", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 
   scanMarket: (country: string, strategy: ScanStrategyId = "all", limit = 14) =>
@@ -982,6 +1220,7 @@ export const engineApi = {
     fee_bps?: number;
     slippage_bps?: number;
     compare_all?: boolean;
+    params?: Record<string, number>;
   }) =>
     apiFetch<BacktestResponse>("/v1/backtest/run", {
       method: "POST",
@@ -1012,6 +1251,26 @@ export const engineApi = {
     apiFetch<OrderRecord>("/v1/trading/orders", {
       method: "POST",
       body: JSON.stringify({ order }),
+    }),
+
+  submitTwapOrder: (payload: {
+    canonical_symbol: string;
+    mode: "paper" | "live";
+    side: "BUY" | "SELL";
+    order_type: "MARKET" | "LIMIT";
+    total_quantity: number;
+    slices: number;
+    duration_minutes: number;
+    limit_price?: number;
+    reference_price?: number;
+    stop_loss?: number;
+    take_profit?: number;
+    idempotency_key: string;
+    execute_now: boolean;
+  }) =>
+    apiFetch<TwapOrderResponse>("/v1/trading/orders/twap", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 
   requestOrderApproval: (order: {

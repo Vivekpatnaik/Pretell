@@ -112,6 +112,7 @@ interface CandlestickChartProps {
   activeOverlays: OverlayId[];
   activeOscillator: OscillatorId;
   onToggleOverlay?: (id: OverlayId) => void;
+  strongOnlySignals?: boolean;
   unavailableReason?: string | null;
 }
 
@@ -220,6 +221,7 @@ export function CandlestickChart({
   activeOverlays,
   activeOscillator,
   onToggleOverlay,
+  strongOnlySignals = false,
   unavailableReason,
 }: CandlestickChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -417,14 +419,17 @@ export function CandlestickChart({
     const barMap = new Map<number, OHLCVBar>();
     validBars.forEach((b) => barMap.set(b.time, b));
 
+    const visibleSignals = (signals || []).filter(
+      (s) => !strongOnlySignals || s.strength === "strong"
+    );
     const signalMap = new Map<number, SignalMarker>();
-    (signals || []).forEach((s) => signalMap.set(s.time, s));
+    visibleSignals.forEach((s) => signalMap.set(s.time, s));
     void isScalarSeries;
 
     const hasOverlay = (id: OverlayId) => activeOverlays.includes(id);
 
-    if (hasOverlay("signals") && signals && signals.length > 0) {
-      const sortedMarkers: SeriesMarker<Time>[] = [...signals]
+    if (hasOverlay("signals") && visibleSignals.length > 0) {
+      const sortedMarkers: SeriesMarker<Time>[] = [...visibleSignals]
         .sort((a, b) => a.time - b.time)
         .map((s) => ({
           time: s.time as UTCTimestamp,
@@ -617,7 +622,14 @@ export function CandlestickChart({
     if (hasOverlay("ema20")) addLine(overlays?.ema20, "#0284c7", "EMA 20", LineStyle.Solid, 2);
     if (hasOverlay("ema50")) addLine(overlays?.ema50, "#d97706", "EMA 50", LineStyle.Solid, 2);
     if (hasOverlay("ema100")) addLine(overlays?.ema100, "#8b5cf6", "EMA 100", LineStyle.Solid, 2);
-    if (hasOverlay("ema200")) addLine(overlays?.ema200, "#4f46e5", "EMA 200", LineStyle.Solid, 2);
+    if (hasOverlay("ema200"))
+      addLine(
+        strongOnlySignals && overlays?.c4_ema ? overlays.c4_ema : overlays?.ema200,
+        "#4f46e5",
+        strongOnlySignals ? "Confluence EMA" : "EMA 200",
+        LineStyle.Solid,
+        2
+      );
     if (hasOverlay("hma20")) addLine(overlays?.hma20, "#06b6d4", "HMA 20", LineStyle.Solid, 2);
     if (hasOverlay("wma20")) addLine(overlays?.wma20, "#14b8a6", "WMA 20", LineStyle.Solid, 2);
     if (hasOverlay("dema20")) addLine(overlays?.dema20, "#3b82f6", "DEMA 20", LineStyle.Solid, 2);
@@ -644,7 +656,33 @@ export function CandlestickChart({
       addLine(overlays?.chandelier_short, "#16a34a", "Chandelier Short", LineStyle.Dotted, 1);
     }
     if (hasOverlay("vwap")) addLine(overlays?.vwap, "#0d9488", "VWAP", LineStyle.Dashed, 2);
-    if (hasOverlay("supertrend")) addLine(overlays?.supertrend, "#e11d48", "Supertrend", LineStyle.Solid, 2);
+    const activeStPts =
+      strongOnlySignals && overlays?.c4_supertrend ? overlays.c4_supertrend : overlays?.supertrend;
+    if (hasOverlay("supertrend") && activeStPts && activeStPts.length > 0) {
+      const cleanSt = activeStPts.filter(
+        (p) => Number.isFinite(p.time) && Number.isFinite(p.value)
+      );
+      if (cleanSt.length > 0) {
+        const stSeries = chart.addLineSeries({
+          color: upColor,
+          lineWidth: 2,
+          lineStyle: LineStyle.Solid,
+          title: "Supertrend",
+          priceLineVisible: false,
+        });
+        stSeries.setData(
+          cleanSt.map((p) => {
+            const bar = barMap.get(p.time);
+            const isBuy = bar ? bar.close >= p.value : true;
+            return {
+              time: p.time as UTCTimestamp,
+              value: p.value,
+              color: isBuy ? upColor : downColor,
+            };
+          })
+        );
+      }
+    }
     if (hasOverlay("psar")) addLine(overlays?.psar, "#f59e0b", "PSAR", LineStyle.Dotted, 2);
     if (hasOverlay("bb")) {
       addLine(overlays?.bb_upper, "rgba(124, 58, 237, 0.7)", "BB Upper", LineStyle.Dashed, 1);
@@ -957,6 +995,7 @@ export function CandlestickChart({
     takeProfit,
     activeOverlays,
     activeOscillator,
+    strongOnlySignals,
     chartType,
     snapshot,
   ]);

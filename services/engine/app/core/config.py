@@ -1,15 +1,22 @@
 from functools import lru_cache
+import os
 from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+_ENV_FILES: tuple[str, ...] = (".env", "services/engine/.env")
+_PRETELL_DATA_DIR = os.environ.get("PRETELL_DATA_DIR", "").strip()
+if _PRETELL_DATA_DIR:
+    _ENV_FILES = (*_ENV_FILES, os.path.join(_PRETELL_DATA_DIR, ".env"))
+
+
 class Settings(BaseSettings):
     """Server-side configuration. Never expose to frontend bundles."""
 
     model_config = SettingsConfigDict(
-        env_file=(".env", "services/engine/.env"),
+        env_file=_ENV_FILES,
         env_file_encoding="utf-8",
         extra="ignore",
     )
