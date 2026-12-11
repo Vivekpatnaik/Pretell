@@ -2,8 +2,13 @@
 import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
-const ENGINE_BASE_URL = "https://pretell-engine.onrender.com";
+const ENGINE_BASE_URL = (
+  process.env.ENGINE_API_URL ||
+  process.env.NEXT_PUBLIC_ENGINE_API_URL ||
+  (process.env.VERCEL ? "https://pretell-engine.onrender.com" : "http://127.0.0.1:8000")
+).replace(/\/+$/, "");
 
 type Context = {
   params: Promise<{ path: string[] }>;

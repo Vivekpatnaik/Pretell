@@ -24,8 +24,12 @@ class Settings(BaseSettings):
     engine_env: str = Field(default="development")
     engine_host: str = Field(default="127.0.0.1")
     engine_port: int = Field(default=8000)
-    cors_origins: str = Field(default="http://127.0.0.1:3000,http://localhost:3000")
-    trusted_hosts: str = Field(default="127.0.0.1,localhost,testserver")
+    cors_origins: str = Field(
+        default="http://127.0.0.1:3000,http://localhost:3000,https://pretell.vercel.app"
+    )
+    trusted_hosts: str = Field(
+        default="127.0.0.1,localhost,testserver,*.onrender.com"
+    )
     engine_api_key: str = Field(default="")
     rate_limit_rpm: int = Field(default=900, ge=20, le=5000)
 
