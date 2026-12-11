@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import math
 import time
@@ -267,8 +268,12 @@ class YahooMarketAdapter(MarketDataAdapter):
                 sym_to_insts.setdefault(y_sym.upper(), []).append(inst)
 
         y_syms = list(sym_to_insts.keys())
-        for i in range(0, len(y_syms), 20):
-            chunk = y_syms[i : i + 20]
+        chunks = [y_syms[i : i + 20] for i in range(0, len(y_syms), 20)]
+
+        def _fetch_chunk(chunk: list[str]) -> dict[str, QuoteResponse]:
+            chunk_out: dict[str, QuoteResponse] = {}
+            if self._in_cooldown():
+                return chunk_out
             try:
                 resp = self._client.get(
                     f"{self._next_host()}/v7/finance/spark",
@@ -276,9 +281,9 @@ class YahooMarketAdapter(MarketDataAdapter):
                 )
                 if resp.status_code == 429:
                     self._trigger_cooldown(15.0)
-                    break
+                    return chunk_out
                 if resp.status_code != 200:
-                    continue
+                    return chunk_out
                 for item in (resp.json().get("spark") or {}).get("result") or []:
                     sym_key = str(item.get("symbol", "")).upper()
                     resp_arr = item.get("response") or []
@@ -290,11 +295,17 @@ class YahooMarketAdapter(MarketDataAdapter):
                     for inst in sym_to_insts.get(sym_key, []):
                         q_obj = _quote_from_meta(meta, ind, inst)
                         if q_obj is not None:
-                            out[inst.canonical_symbol] = q_obj
-            except (httpx.TimeoutException, httpx.ConnectError):
-                break
+                            chunk_out[inst.canonical_symbol] = q_obj
             except Exception:
-                continue
+                pass
+            return chunk_out
+
+        if len(chunks) == 1:
+            out.update(_fetch_chunk(chunks[0]))
+        elif chunks:
+            with ThreadPoolExecutor(max_workers=min(6, len(chunks))) as pool:
+                for chunk_res in pool.map(_fetch_chunk, chunks):
+                    out.update(chunk_res)
         return out
 
     async def fetch_batch_quotes(self, instruments: list[Instrument]) -> dict[str, QuoteResponse]:

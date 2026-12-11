@@ -3,7 +3,9 @@
 import asyncio
 import csv
 from datetime import datetime, timezone
+import gzip
 import io
+import json
 import re
 import time
 
@@ -1036,8 +1038,66 @@ def _quote_from_screener_item(item: dict, inst: Instrument) -> QuoteResponse | N
 
 _MASTER_LIST_TTL_SECONDS = 21600.0
 _NSE_MASTER_CACHE: tuple[float, list[Instrument]] | None = None
+_BSE_MASTER_CACHE: tuple[float, list[Instrument]] | None = None
 _SEC_MASTER_CACHE: tuple[float, list[Instrument]] | None = None
 _COINGECKO_CACHE: tuple[float, list[Instrument]] | None = None
+
+
+def _fetch_spark_initial_quotes(instruments: list[Instrument]) -> list[dict]:
+    """Fetch live quotes for the first 20 instruments in 1 single HTTP v7/spark call."""
+    subset = [i for i in instruments if i.provider_symbols.get("yahoo")][:20]
+    if not subset:
+        return []
+    sym_map: dict[str, list[Instrument]] = {}
+    for inst in subset:
+        y = str(inst.provider_symbols["yahoo"]).upper()
+        sym_map.setdefault(y, []).append(inst)
+    try:
+        resp = httpx.get(
+            "https://query1.finance.yahoo.com/v7/finance/spark",
+            params={"symbols": ",".join(sym_map.keys()), "range": "1d", "interval": "5m"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            timeout=5.0,
+        )
+        if resp.status_code != 200:
+            return []
+        out: list[dict] = []
+        now_dt = datetime.now(timezone.utc)
+        for item in (resp.json().get("spark") or {}).get("result") or []:
+            sym_key = str(item.get("symbol", "")).upper()
+            arr = item.get("response") or []
+            if not sym_key or not arr:
+                continue
+            meta = arr[0].get("meta") or {}
+            price = meta.get("regularMarketPrice")
+            if price is None:
+                continue
+            prev = meta.get("chartPreviousClose") or meta.get("previousClose")
+            chg_pct = ((float(price) - float(prev)) / float(prev) * 100.0) if prev and float(prev) > 0 else None
+            ts = meta.get("regularMarketTime")
+            as_of = datetime.fromtimestamp(int(ts), tz=timezone.utc) if ts else now_dt
+            for inst in sym_map.get(sym_key, []):
+                out.append(
+                    QuoteResponse(
+                        canonical_symbol=inst.canonical_symbol,
+                        asset_class=inst.asset_class,
+                        currency=str(meta.get("currency") or inst.currency).upper(),
+                        source="yahoo_finance",
+                        status=DataStatus.OK,
+                        is_delayed=False,
+                        price=round(float(price), 6),
+                        open_price=round(float(meta["regularMarketOpen"]), 6) if meta.get("regularMarketOpen") else None,
+                        day_high=round(float(meta["regularMarketDayHigh"]), 6) if meta.get("regularMarketDayHigh") else None,
+                        day_low=round(float(meta["regularMarketDayLow"]), 6) if meta.get("regularMarketDayLow") else None,
+                        prev_close=round(float(prev), 6) if prev else None,
+                        change_pct=round(chg_pct, 4) if chg_pct is not None else None,
+                        volume=float(meta["regularMarketVolume"]) if meta.get("regularMarketVolume") is not None else None,
+                        as_of=as_of,
+                    ).model_dump(mode="json")
+                )
+        return out
+    except Exception:
+        return []
 
 
 def _get_nse_master_instruments() -> list[Instrument]:
@@ -1104,6 +1164,56 @@ def _get_nse_master_instruments() -> list[Instrument]:
 
     if len(ordered) > 100:
         _NSE_MASTER_CACHE = (now, ordered)
+    return ordered
+
+
+def _get_bse_master_instruments() -> list[Instrument]:
+    """Load full BSE listed equity master (~12,000+ stocks) from Upstox official public CDN."""
+    global _BSE_MASTER_CACHE
+    now = time.monotonic()
+    if _BSE_MASTER_CACHE and (now - _BSE_MASTER_CACHE[0]) < _MASTER_LIST_TTL_SECONDS:
+        return _BSE_MASTER_CACHE[1]
+
+    ordered: list[Instrument] = []
+    seen: set[str] = set()
+
+    for inst in get_instruments_by_country("IN"):
+        if inst.exchange == "BSE" and inst.canonical_symbol not in seen:
+            seen.add(inst.canonical_symbol)
+            ordered.append(inst)
+
+    try:
+        resp = httpx.get(
+            "https://assets.upstox.com/market-quote/instruments/exchange/BSE.json.gz",
+            headers={"User-Agent": "PretellTerminal/1.0"},
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        raw_items = json.loads(gzip.decompress(resp.content))
+        eq_items = [
+            d for d in raw_items
+            if d.get("segment") == "BSE_EQ" and d.get("trading_symbol")
+        ]
+        # Prioritize main-board Group A/B/EQ stocks first, then T/X/XT
+        priority = {"A": 0, "B": 1, "EQ": 2, "T": 3, "X": 4, "XT": 5}
+        eq_items.sort(key=lambda d: (priority.get(str(d.get("instrument_type", "")).upper(), 9), str(d.get("trading_symbol", ""))))
+
+        for d in eq_items:
+            sym = str(d.get("trading_symbol") or "").strip().upper()
+            if not sym or not re.match(r"^[A-Z0-9&_-]{1,20}$", sym):
+                continue
+            canon = f"BSE:{sym}"
+            if canon in seen:
+                continue
+            seen.add(canon)
+            name = str(d.get("name") or sym).strip()
+            inst = _eq(canon, name, "BSE", "INR", f"{sym}.BO", "IN", tick_size=0.05)
+            _DISCOVERED_INSTRUMENTS[canon] = inst
+            ordered.append(inst)
+        if len(ordered) > 100:
+            _BSE_MASTER_CACHE = (now, ordered)
+    except Exception:
+        pass
     return ordered
 
 
@@ -1393,21 +1503,37 @@ def _fetch_country_directory_sync(
 
     # Cloud-resilient official master fallbacks when Yahoo screener is rate-limited on datacenter IPs
     if code == "IN":
-        nse_full = _get_nse_master_instruments()
-        if exch_filter:
-            nse_full = [i for i in nse_full if i.exchange.upper() == exch_filter]
-        if len(nse_full) > len(get_instruments_by_country("IN")):
-            page_items = nse_full[offset : offset + limit]
+        if exch_filter == "BSE":
+            in_full = _get_bse_master_instruments()
+            src_name = "bse_official_master"
+        elif exch_filter == "NSE":
+            in_full = [i for i in _get_nse_master_instruments() if i.exchange.upper() == "NSE"]
+            src_name = "nse_official_master"
+        else:
+            nse_list = _get_nse_master_instruments()
+            bse_list = _get_bse_master_instruments()
+            # Keep top NSE blue-chips & F&O first, then append BSE stocks
+            in_full = []
+            seen_in: set[str] = set()
+            for inst in (*nse_list, *bse_list):
+                if inst.canonical_symbol not in seen_in:
+                    seen_in.add(inst.canonical_symbol)
+                    in_full.append(inst)
+            src_name = "nse_bse_master"
+
+        if len(in_full) > len(get_instruments_by_country("IN")):
+            page_items = in_full[offset : offset + limit]
+            init_q = _fetch_spark_initial_quotes(page_items) if offset == 0 else []
             payload = {
                 "country": code,
                 "exchange": exch_filter or None,
-                "total": len(nse_full),
+                "total": len(in_full),
                 "offset": offset,
                 "limit": limit,
-                "has_more": (offset + len(page_items)) < len(nse_full),
-                "source": "nse_official_master",
+                "has_more": (offset + len(page_items)) < len(in_full),
+                "source": src_name,
                 "instruments": [i.model_dump() for i in page_items],
-                "initial_quotes": [],
+                "initial_quotes": init_q,
             }
             _DIRECTORY_CACHE[cache_key] = (now, payload)
             return payload
@@ -1416,6 +1542,7 @@ def _fetch_country_directory_sync(
         us_full = _get_sec_us_instruments()
         if len(us_full) > len(get_instruments_by_country("US")):
             page_items = us_full[offset : offset + limit]
+            init_q = _fetch_spark_initial_quotes(page_items) if offset == 0 else []
             payload = {
                 "country": code,
                 "exchange": exch_filter or None,
@@ -1425,7 +1552,7 @@ def _fetch_country_directory_sync(
                 "has_more": (offset + len(page_items)) < len(us_full),
                 "source": "sec_edgar_master",
                 "instruments": [i.model_dump() for i in page_items],
-                "initial_quotes": [],
+                "initial_quotes": init_q,
             }
             _DIRECTORY_CACHE[cache_key] = (now, payload)
             return payload
