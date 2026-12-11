@@ -29,14 +29,7 @@ const nextConfig: NextConfig = {
         images: { unoptimized: true },
       }
     : {
-        async rewrites() {
-          return [
-            {
-              source: "/engine-api/:path*",
-              destination: `${engineOrigin}/:path*`,
-            },
-          ];
-        },
+      
         async headers() {
           return [
             {
