@@ -1,9 +1,1 @@
-
-{
-  "rewrites": [
-    {
-      "source": "/engine-api/:path*",
-      "destination": "https://pretell-engine.onrender.com/:path*"
-    }
-  ]
-}
+{}
