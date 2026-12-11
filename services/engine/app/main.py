@@ -111,6 +111,16 @@ app.include_router(backtest.router)
 app.include_router(trading.router)
 
 
+@app.get("/")
+def root() -> dict:
+    return {
+        "status": "ok",
+        "service": "pretell-engine",
+        "version": "0.1.0",
+        "health": "/health",
+    }
+
+
 @app.get("/health")
 def health() -> dict:
     return {

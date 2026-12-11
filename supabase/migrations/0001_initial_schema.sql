@@ -7,8 +7,7 @@
 --   * Row-Level Security (RLS) enforced on all user-owned tables
 --   * audit_logs is append-only (no UPDATE / DELETE)
 --   * orders enforces UNIQUE (user_id, idempotency_key)
--- ============================================================================
-
+-- ===========================================================================
 create extension if not exists pgcrypto;
 
 -- ----------------------------------------------------------------------------
@@ -65,12 +64,17 @@ create table if not exists public.profiles (
 
 alter table public.profiles enable row level security;
 
+drop policy if exists "profiles_select_own" on public.profiles;
 create policy "profiles_select_own" on public.profiles
-    for select using (auth.uid() = id);
+    for select to authenticated using ((select auth.uid()) = id);
+drop policy if exists "profiles_insert_own" on public.profiles;
 create policy "profiles_insert_own" on public.profiles
-    for insert with check (auth.uid() = id);
+    for insert to authenticated with check ((select auth.uid()) = id);
+drop policy if exists "profiles_update_own" on public.profiles;
 create policy "profiles_update_own" on public.profiles
-    for update using (auth.uid() = id) with check (auth.uid() = id);
+    for update to authenticated using ((select auth.uid()) = id) with check ((select auth.uid()) = id);
+
+grant select, insert, update on public.profiles to authenticated;
 
 -- ----------------------------------------------------------------------------
 -- 2. Trading Controls (Kill Switch, Risk Limits, Paper/Live Mode Guard)
@@ -90,12 +94,15 @@ create table if not exists public.trading_controls (
 
 alter table public.trading_controls enable row level security;
 
+drop policy if exists "controls_select_own" on public.trading_controls;
 create policy "controls_select_own" on public.trading_controls
-    for select using (auth.uid() = user_id);
+    for select to authenticated using ((select auth.uid()) = user_id);
+drop policy if exists "controls_insert_own" on public.trading_controls;
 create policy "controls_insert_own" on public.trading_controls
-    for insert with check (auth.uid() = user_id);
+    for insert to authenticated with check ((select auth.uid()) = user_id);
+drop policy if exists "controls_update_own" on public.trading_controls;
 create policy "controls_update_own" on public.trading_controls
-    for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+    for update to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 -- ----------------------------------------------------------------------------
 -- 3. Instruments (Global Multi-Asset Catalog - Read-Only for Authenticated Users)
@@ -119,6 +126,7 @@ create index if not exists idx_instruments_exchange on public.instruments(exchan
 
 alter table public.instruments enable row level security;
 
+drop policy if exists "instruments_read_authenticated" on public.instruments;
 create policy "instruments_read_authenticated" on public.instruments
     for select to authenticated using (true);
 
@@ -133,8 +141,9 @@ create table if not exists public.watchlists (
 );
 
 alter table public.watchlists enable row level security;
+drop policy if exists "watchlists_own_all" on public.watchlists;
 create policy "watchlists_own_all" on public.watchlists
-    for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+    for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 create table if not exists public.watchlist_items (
     id uuid primary key default gen_random_uuid(),
@@ -146,8 +155,9 @@ create table if not exists public.watchlist_items (
 );
 
 alter table public.watchlist_items enable row level security;
+drop policy if exists "watchlist_items_own_all" on public.watchlist_items;
 create policy "watchlist_items_own_all" on public.watchlist_items
-    for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+    for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 -- ----------------------------------------------------------------------------
 -- 5. AI Analyses (Advisory Only)
@@ -171,8 +181,9 @@ create table if not exists public.ai_analyses (
 create index if not exists idx_ai_analyses_user_created on public.ai_analyses(user_id, created_at desc);
 
 alter table public.ai_analyses enable row level security;
+drop policy if exists "ai_analyses_own_all" on public.ai_analyses;
 create policy "ai_analyses_own_all" on public.ai_analyses
-    for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+    for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 -- ----------------------------------------------------------------------------
 -- 6. Trade Proposals (Approval-Gated)
@@ -198,8 +209,9 @@ create table if not exists public.trade_proposals (
 create index if not exists idx_proposals_user_status on public.trade_proposals(user_id, status);
 
 alter table public.trade_proposals enable row level security;
+drop policy if exists "trade_proposals_own_all" on public.trade_proposals;
 create policy "trade_proposals_own_all" on public.trade_proposals
-    for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+    for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 -- ----------------------------------------------------------------------------
 -- 7. Orders (Mandatory Risk Check + Idempotency Key)
@@ -229,8 +241,9 @@ create table if not exists public.orders (
 create index if not exists idx_orders_user_created on public.orders(user_id, created_at desc);
 
 alter table public.orders enable row level security;
+drop policy if exists "orders_own_all" on public.orders;
 create policy "orders_own_all" on public.orders
-    for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+    for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 -- ----------------------------------------------------------------------------
 -- 8. Paper Accounts & Positions
@@ -245,8 +258,9 @@ create table if not exists public.paper_accounts (
 );
 
 alter table public.paper_accounts enable row level security;
+drop policy if exists "paper_accounts_own_all" on public.paper_accounts;
 create policy "paper_accounts_own_all" on public.paper_accounts
-    for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+    for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 create table if not exists public.positions (
     id uuid primary key default gen_random_uuid(),
@@ -261,8 +275,9 @@ create table if not exists public.positions (
 );
 
 alter table public.positions enable row level security;
+drop policy if exists "positions_own_all" on public.positions;
 create policy "positions_own_all" on public.positions
-    for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+    for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 -- ----------------------------------------------------------------------------
 -- 9. Backtest Runs
@@ -282,8 +297,9 @@ create table if not exists public.backtest_runs (
 );
 
 alter table public.backtest_runs enable row level security;
+drop policy if exists "backtest_runs_own_all" on public.backtest_runs;
 create policy "backtest_runs_own_all" on public.backtest_runs
-    for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+    for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
 -- ----------------------------------------------------------------------------
 -- 10. Immutable Audit Logs (Append-Only)
@@ -303,16 +319,19 @@ create index if not exists idx_audit_logs_user_created on public.audit_logs(user
 
 alter table public.audit_logs enable row level security;
 
+drop policy if exists "audit_logs_select_own" on public.audit_logs;
 create policy "audit_logs_select_own" on public.audit_logs
-    for select using (auth.uid() = user_id);
+    for select to authenticated using ((select auth.uid()) = user_id);
 
+drop policy if exists "audit_logs_insert_own" on public.audit_logs;
 create policy "audit_logs_insert_own" on public.audit_logs
-    for insert with check (auth.uid() = user_id);
+    for insert to authenticated with check ((select auth.uid()) = user_id);
 
 -- Prevent updates and deletes on audit_logs even from application roles
 create or replace function public.prevent_audit_mutation()
 returns trigger
 language plpgsql
+set search_path = ''
 as $$
 begin
     raise exception 'audit_logs is append-only and cannot be modified or deleted';
@@ -335,7 +354,7 @@ set search_path = public
 as $$
 begin
     insert into public.profiles (id, display_name)
-    values (new.id, coalesce(new.raw_user_meta_data ->> 'display_name', new.email))
+    values (new.id, coalesce(nullif(trim(new.raw_user_meta_data ->> 'display_name'), ''), new.email))
     on conflict (id) do nothing;
 
     insert into public.trading_controls (user_id, paper_mode_only, live_trading_unlocked, kill_switch_active)
