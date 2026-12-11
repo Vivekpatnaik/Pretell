@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -19,6 +20,7 @@ import {
   Globe,
   KeyRound,
   Lock,
+  LogOut,
   Moon,
   Newspaper,
   Power,
@@ -35,6 +37,7 @@ import {
   TrendingDown,
   TrendingUp,
   Unlock,
+  UserRound,
   Wallet,
 } from "lucide-react";
 import {
@@ -1999,6 +2002,19 @@ export function TradingTerminal() {
               {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
               {theme === "light" ? "Dark" : "Light"}
             </Button>
+            <Link
+              href="/account"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] px-3 text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-[var(--muted)]"
+            >
+              <UserRound className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden sm:inline">Account</span>
+            </Link>
+            <form action="/auth/signout" method="post">
+              <Button size="sm" variant="outline" type="submit" className="gap-1.5" title="Sign out">
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">Sign out</span>
+              </Button>
+            </form>
             <Button
               size="sm"
               variant={controls?.kill_switch_active ? "default" : "destructive"}
