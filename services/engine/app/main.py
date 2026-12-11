@@ -131,17 +131,23 @@ def health() -> dict:
         "live_trading_enabled": settings.live_trading_enabled,
     }
 
+
 @app.get("/debug/routes")
 def debug_routes():
-    return {
-        "routes": [
-            {
-                "path": route.path,
-                "methods": list(route.methods or [])
-            }
-            for route in app.routes
-        ]
-    }
+    routes = []
+
+    for route in app.routes:
+        path = getattr(route, "path", None)
+        methods = getattr(route, "methods", None)
+
+        if path is not None:
+            routes.append({
+                "path": path,
+                "methods": sorted(methods or [])
+            })
+
+    return {"routes": routes}
+
 @app.get("/v1/meta/safety-status")
 def safety_status() -> dict:
     return {
