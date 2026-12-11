@@ -1,7 +1,9 @@
 """Canonical multi-asset & multi-country catalog + dynamic resolution for global/NSE/BSE symbols."""
 
 import asyncio
+import csv
 from datetime import datetime, timezone
+import io
 import re
 import time
 
@@ -1032,6 +1034,173 @@ def _quote_from_screener_item(item: dict, inst: Instrument) -> QuoteResponse | N
         return None
 
 
+_MASTER_LIST_TTL_SECONDS = 21600.0
+_NSE_MASTER_CACHE: tuple[float, list[Instrument]] | None = None
+_SEC_MASTER_CACHE: tuple[float, list[Instrument]] | None = None
+_COINGECKO_CACHE: tuple[float, list[Instrument]] | None = None
+
+
+def _get_nse_master_instruments() -> list[Instrument]:
+    """Load full NSE equity master (~2,600+ stocks) from official NSE archives + F&O baseline."""
+    global _NSE_MASTER_CACHE
+    now = time.monotonic()
+    if _NSE_MASTER_CACHE and (now - _NSE_MASTER_CACHE[0]) < _MASTER_LIST_TTL_SECONDS:
+        return _NSE_MASTER_CACHE[1]
+
+    ordered: list[Instrument] = []
+    seen: set[str] = set()
+
+    for inst in get_instruments_by_country("IN"):
+        if inst.canonical_symbol not in seen:
+            seen.add(inst.canonical_symbol)
+            ordered.append(inst)
+
+    try:
+        from app.engines.india_fno_master import _INDIA_FNO_BASELINES
+
+        for sym in _INDIA_FNO_BASELINES:
+            canon = f"NSE:{sym}"
+            if canon not in seen:
+                seen.add(canon)
+                inst = _eq(canon, f"{sym} (NSE F&O)", "NSE", "INR", f"{sym}.NS", "IN", tick_size=0.05)
+                _DISCOVERED_INSTRUMENTS[canon] = inst
+                ordered.append(inst)
+    except Exception:
+        pass
+
+    csv_text = ""
+    for url in (
+        "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv",
+        "https://archives.nseindia.com/content/equities/EQUITY_L.csv",
+    ):
+        try:
+            resp = httpx.get(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+                timeout=12.0,
+                follow_redirects=True,
+            )
+            if resp.status_code == 200 and "SYMBOL" in resp.text[:200]:
+                csv_text = resp.text
+                break
+        except Exception:
+            continue
+
+    if csv_text:
+        reader = csv.DictReader(io.StringIO(csv_text))
+        for row in reader:
+            sym = str(row.get("SYMBOL") or "").strip().upper()
+            name = str(row.get("NAME OF COMPANY") or sym).strip()
+            series = str(row.get(" SERIES") or row.get("SERIES") or "EQ").strip().upper()
+            if not sym or series not in ("EQ", "BE", "BZ", "SM", "ST"):
+                continue
+            canon = f"NSE:{sym}"
+            if canon in seen:
+                continue
+            seen.add(canon)
+            inst = _eq(canon, name, "NSE", "INR", f"{sym}.NS", "IN", tick_size=0.05)
+            _DISCOVERED_INSTRUMENTS[canon] = inst
+            ordered.append(inst)
+
+    if len(ordered) > 100:
+        _NSE_MASTER_CACHE = (now, ordered)
+    return ordered
+
+
+def _get_sec_us_instruments() -> list[Instrument]:
+    """Load full US listed equity master (~10,000+ stocks) from SEC EDGAR company_tickers.json."""
+    global _SEC_MASTER_CACHE
+    now = time.monotonic()
+    if _SEC_MASTER_CACHE and (now - _SEC_MASTER_CACHE[0]) < _MASTER_LIST_TTL_SECONDS:
+        return _SEC_MASTER_CACHE[1]
+
+    ordered: list[Instrument] = []
+    seen: set[str] = set()
+    for inst in get_instruments_by_country("US"):
+        if inst.canonical_symbol not in seen:
+            seen.add(inst.canonical_symbol)
+            ordered.append(inst)
+
+    try:
+        resp = httpx.get(
+            "https://www.sec.gov/files/company_tickers.json",
+            headers={"User-Agent": "PretellTerminal/1.0 contact@pretell.app"},
+            timeout=12.0,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        for entry in data.values():
+            ticker = str(entry.get("ticker") or "").strip().upper()
+            title = str(entry.get("title") or ticker).strip()
+            if not ticker or len(ticker) > 12:
+                continue
+            canon = f"US:{ticker}"
+            if canon in seen:
+                continue
+            seen.add(canon)
+            yahoo_sym = ticker.replace(".", "-")
+            inst = _eq(canon, title, "NASDAQ", "USD", yahoo_sym, "US", tick_size=0.01)
+            _DISCOVERED_INSTRUMENTS[canon] = inst
+            ordered.append(inst)
+        if len(ordered) > 100:
+            _SEC_MASTER_CACHE = (now, ordered)
+    except Exception:
+        pass
+    return ordered
+
+
+def _get_coingecko_crypto_instruments() -> list[Instrument]:
+    """Load top 250 crypto assets from CoinGecko when Binance API is geo-blocked (HTTP 451)."""
+    global _COINGECKO_CACHE
+    now = time.monotonic()
+    if _COINGECKO_CACHE and (now - _COINGECKO_CACHE[0]) < _MASTER_LIST_TTL_SECONDS:
+        return _COINGECKO_CACHE[1]
+
+    ordered: list[Instrument] = []
+    seen: set[str] = set()
+    for inst in get_instruments_by_country("CRYPTO"):
+        if inst.canonical_symbol not in seen:
+            seen.add(inst.canonical_symbol)
+            ordered.append(inst)
+
+    try:
+        resp = httpx.get(
+            "https://api.coingecko.com/api/v3/coins/markets",
+            params={"vs_currency": "usd", "order": "market_cap_desc", "per_page": 250, "page": 1},
+            headers={"User-Agent": "PretellTerminal/1.0"},
+            timeout=10.0,
+        )
+        resp.raise_for_status()
+        for coin in resp.json():
+            base = str(coin.get("symbol") or "").strip().upper()
+            name = str(coin.get("name") or base).strip()
+            if not base or base in ("USDT", "USDC", "DAI", "FDUSD", "TUSD"):
+                continue
+            sym = f"{base}USDT"
+            canon = f"CRYPTO:{sym}"
+            if canon in seen:
+                continue
+            seen.add(canon)
+            inst = Instrument(
+                canonical_symbol=canon,
+                name=f"{name} ({base}/USD)",
+                asset_class=AssetClass.CRYPTO,
+                exchange="BINANCE",
+                currency="USDT",
+                lot_size=0.0001,
+                tick_size=0.01,
+                provider_symbols={"binance": sym, "yahoo": f"{base}-USD"},
+                metadata={"country": "CRYPTO", "base": base, "quote": "USDT"},
+            )
+            _DISCOVERED_INSTRUMENTS[canon] = inst
+            ordered.append(inst)
+        if len(ordered) > 20:
+            _COINGECKO_CACHE = (now, ordered)
+    except Exception:
+        pass
+    return ordered
+
+
 def _fetch_country_directory_sync(
     country_code: str, offset: int = 0, limit: int = 250, exchange: str | None = None
 ) -> dict:
@@ -1085,7 +1254,22 @@ def _fetch_country_directory_sync(
             _DIRECTORY_CACHE[cache_key] = (now, payload)
             return payload
         except Exception:
-            pass
+            cg_list = _get_coingecko_crypto_instruments()
+            if len(cg_list) > 20:
+                total = len(cg_list)
+                page_items = cg_list[offset : offset + limit]
+                payload = {
+                    "country": code,
+                    "total": total,
+                    "offset": offset,
+                    "limit": limit,
+                    "has_more": (offset + len(page_items)) < total,
+                    "source": "coingecko_markets",
+                    "instruments": [i.model_dump() for i in page_items],
+                    "initial_quotes": [],
+                }
+                _DIRECTORY_CACHE[cache_key] = (now, payload)
+                return payload
 
     region = _COUNTRY_TO_YF_REGION.get(code)
     if region:
@@ -1207,7 +1391,71 @@ def _fetch_country_directory_sync(
             _DIRECTORY_CACHE[cache_key] = (now, payload)
             return payload
 
-    # Fallback only when screener fails transiently (NOT cached so next request retries live!)
+    # Cloud-resilient official master fallbacks when Yahoo screener is rate-limited on datacenter IPs
+    if code == "IN":
+        nse_full = _get_nse_master_instruments()
+        if exch_filter:
+            nse_full = [i for i in nse_full if i.exchange.upper() == exch_filter]
+        if len(nse_full) > len(get_instruments_by_country("IN")):
+            page_items = nse_full[offset : offset + limit]
+            payload = {
+                "country": code,
+                "exchange": exch_filter or None,
+                "total": len(nse_full),
+                "offset": offset,
+                "limit": limit,
+                "has_more": (offset + len(page_items)) < len(nse_full),
+                "source": "nse_official_master",
+                "instruments": [i.model_dump() for i in page_items],
+                "initial_quotes": [],
+            }
+            _DIRECTORY_CACHE[cache_key] = (now, payload)
+            return payload
+
+    if code == "US":
+        us_full = _get_sec_us_instruments()
+        if len(us_full) > len(get_instruments_by_country("US")):
+            page_items = us_full[offset : offset + limit]
+            payload = {
+                "country": code,
+                "exchange": exch_filter or None,
+                "total": len(us_full),
+                "offset": offset,
+                "limit": limit,
+                "has_more": (offset + len(page_items)) < len(us_full),
+                "source": "sec_edgar_master",
+                "instruments": [i.model_dump() for i in page_items],
+                "initial_quotes": [],
+            }
+            _DIRECTORY_CACHE[cache_key] = (now, payload)
+            return payload
+
+    if code == "ALL":
+        combined: list[Instrument] = []
+        seen_all: set[str] = set()
+        for inst in [*get_instruments_by_country("ALL"), *_get_nse_master_instruments(), *_get_sec_us_instruments()]:
+            if exch_filter and inst.exchange.upper() != exch_filter:
+                continue
+            if inst.canonical_symbol not in seen_all:
+                seen_all.add(inst.canonical_symbol)
+                combined.append(inst)
+        if len(combined) > len(DEFAULT_INSTRUMENTS):
+            page_items = combined[offset : offset + limit]
+            payload = {
+                "country": code,
+                "exchange": exch_filter or None,
+                "total": len(combined),
+                "offset": offset,
+                "limit": limit,
+                "has_more": (offset + len(page_items)) < len(combined),
+                "source": "global_master_fallback",
+                "instruments": [i.model_dump() for i in page_items],
+                "initial_quotes": [],
+            }
+            _DIRECTORY_CACHE[cache_key] = (now, payload)
+            return payload
+
+    # Final fallback only when all external masters fail transiently (NOT cached so next request retries live!)
     baseline = get_instruments_by_country(code)
     if exch_filter:
         baseline = [i for i in baseline if i.exchange.upper() == exch_filter]
