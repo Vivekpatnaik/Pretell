@@ -14,7 +14,9 @@ from app.core.security import (
 )
 from app.core.state import trading_state
 from app.domain.catalog import get_instrument_by_symbol
-from app.domain.models import DataStatus, ExecutionMode, OrderRequest, OrderSide, OrderType
+from app.domain.models import AssetClass, DataStatus, ExecutionMode, OrderRequest, OrderSide, OrderType
+from app.engines.india_fno_master import ensure_fno_master_loaded
+from app.engines.options import fetch_live_option_contract_quote
 from app.engines.twap import build_twap_schedule
 
 router = APIRouter(prefix="/v1/trading", tags=["trading"])
@@ -221,13 +223,19 @@ def request_order_approval(req: ApprovalRequest) -> dict:
 @router.post("/orders", dependencies=[Depends(require_operator_auth)])
 async def submit_order(req: SubmitOrderBody) -> dict:
     uid = sanitize_user_id(req.user_id)
+    if req.order.canonical_symbol.strip().upper().startswith(("NFO:", "BFO:")):
+        await ensure_fno_master_loaded()
     instrument = get_instrument_by_symbol(req.order.canonical_symbol)
     if instrument is None:
         raise HTTPException(status_code=404, detail=f"Unknown instrument: {req.order.canonical_symbol}")
 
     order = req.order
     # Always resolve fresh real-time market price for MARKET orders (or to check LIMIT marketability)
-    live_quote = await market_data_router.get_quote(instrument)
+    upstox_tok = trading_state.live_broker.get_upstox_access_token()
+    if instrument.asset_class == AssetClass.OPTION and upstox_tok:
+        live_quote = await fetch_live_option_contract_quote(instrument, upstox_access_token=upstox_tok)
+    else:
+        live_quote = await market_data_router.get_quote(instrument)
     live_price = (
         live_quote.price
         if live_quote.status in (DataStatus.OK, DataStatus.DELAYED) and live_quote.price is not None
@@ -242,8 +250,11 @@ async def submit_order(req: SubmitOrderBody) -> dict:
                 status_code=503,
                 detail=f"Cannot execute MARKET order without real live price ({live_quote.error_detail or 'quote unavailable'}).",
             )
-    elif order.reference_price is None and live_price is not None:
-        order = order.model_copy(update={"reference_price": live_price})
+    elif order.reference_price is None:
+        if live_price is not None:
+            order = order.model_copy(update={"reference_price": live_price})
+        elif order.limit_price is not None:
+            order = order.model_copy(update={"reference_price": order.limit_price})
 
     return await trading_state.submit_order(
         user_id=uid, order=order, instrument=instrument

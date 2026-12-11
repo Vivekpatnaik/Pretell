@@ -10,9 +10,10 @@ const contentSecurityPolicy = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  `connect-src 'self' ${engineOrigin} ${engineWsOrigin} http://127.0.0.1:8000 http://localhost:8000 ws://127.0.0.1:8000 ws://localhost:8000`,
+  `connect-src 'self' ${engineOrigin} ${engineWsOrigin} http://127.0.0.1:8000 http://localhost:8000 ws://127.0.0.1:8000 ws://localhost:8000 ws:`,
   "frame-ancestors 'none'",
   "object-src 'none'",
+  "worker-src 'self'",
   "base-uri 'self'",
   "form-action 'self'",
 ].join("; ");
@@ -26,6 +27,14 @@ const nextConfig: NextConfig = {
         images: { unoptimized: true },
       }
     : {
+        async rewrites() {
+          return [
+            {
+              source: "/engine-api/:path*",
+              destination: `${engineOrigin}/:path*`,
+            },
+          ];
+        },
         async headers() {
           return [
             {

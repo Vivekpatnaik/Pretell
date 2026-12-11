@@ -97,7 +97,11 @@ DEFAULT_INSTRUMENTS: list[Instrument] = [
     _eq("NSE:JUNIORBEES", "Nippon India ETF Nifty Next 50 Junior BeES", "NSE", "INR", "JUNIORBEES.NS", "IN", "Index ETF", AssetClass.ETF, tick_size=0.01),
     _eq("NSE:CPSEETF", "CPSE ETF (PSU Basket)", "NSE", "INR", "CPSEETF.NS", "IN", "PSU ETF", AssetClass.ETF, tick_size=0.01),
     _eq("NSE:NIFTY50", "NIFTY 50 Index (NSE)", "NSE", "INR", "^NSEI", "IN", "Benchmark Index", AssetClass.ETF, tick_size=0.05),
+    _eq("NSE:BANKNIFTY", "NIFTY Bank Index (NSE)", "NSE", "INR", "^NSEBANK", "IN", "Benchmark Index", AssetClass.ETF, tick_size=0.05),
+    _eq("NSE:FINNIFTY", "NIFTY Financial Services Index (NSE)", "NSE", "INR", "NIFTY_FIN_SERVICE.NS", "IN", "Benchmark Index", AssetClass.ETF, tick_size=0.05),
+    _eq("NSE:MIDCPNIFTY", "NIFTY Midcap Select Index (NSE)", "NSE", "INR", "NIFTY_MID_SELECT.NS", "IN", "Benchmark Index", AssetClass.ETF, tick_size=0.05),
     _eq("BSE:SENSEX", "S&P BSE SENSEX Index (BSE)", "BSE", "INR", "^BSESN", "IN", "Benchmark Index", AssetClass.ETF, tick_size=0.05),
+    _eq("BSE:BANKEX", "S&P BSE BANKEX Index (BSE)", "BSE", "INR", "BSE-BANK.BO", "IN", "Benchmark Index", AssetClass.ETF, tick_size=0.05),
 
     # --- UNITED STATES ---
     _eq("NASDAQ:AAPL", "Apple Inc.", "NASDAQ", "USD", "AAPL", "US", "Technology"),
@@ -589,10 +593,76 @@ DEFAULT_INSTRUMENTS: list[Instrument] = [
         asset_class=AssetClass.OPTION,
         exchange="NSE",
         currency="INR",
-        lot_size=15,
+        lot_size=30,
         tick_size=0.05,
         provider_symbols={"yahoo": "^NSEBANK"},
-        metadata={"country": "IN", "underlying": "BANKNIFTY", "style": "European"},
+        metadata={"country": "IN", "underlying": "NSE:BANKNIFTY", "fno_symbol": "BANKNIFTY", "style": "European"},
+    ),
+    Instrument(
+        canonical_symbol="NSE:RELIANCE_OPT_REF",
+        name="RELIANCE NSE Stock Options",
+        asset_class=AssetClass.OPTION,
+        exchange="NSE",
+        currency="INR",
+        lot_size=500,
+        tick_size=0.05,
+        provider_symbols={"yahoo": "RELIANCE.NS"},
+        metadata={"country": "IN", "underlying": "NSE:RELIANCE", "fno_symbol": "RELIANCE", "style": "European"},
+    ),
+    Instrument(
+        canonical_symbol="NSE:HDFCBANK_OPT_REF",
+        name="HDFC Bank NSE Stock Options",
+        asset_class=AssetClass.OPTION,
+        exchange="NSE",
+        currency="INR",
+        lot_size=550,
+        tick_size=0.05,
+        provider_symbols={"yahoo": "HDFCBANK.NS"},
+        metadata={"country": "IN", "underlying": "NSE:HDFCBANK", "fno_symbol": "HDFCBANK", "style": "European"},
+    ),
+    Instrument(
+        canonical_symbol="NSE:TCS_OPT_REF",
+        name="TCS NSE Stock Options",
+        asset_class=AssetClass.OPTION,
+        exchange="NSE",
+        currency="INR",
+        lot_size=175,
+        tick_size=0.05,
+        provider_symbols={"yahoo": "TCS.NS"},
+        metadata={"country": "IN", "underlying": "NSE:TCS", "fno_symbol": "TCS", "style": "European"},
+    ),
+    Instrument(
+        canonical_symbol="NSE:INFY_OPT_REF",
+        name="Infosys NSE Stock Options",
+        asset_class=AssetClass.OPTION,
+        exchange="NSE",
+        currency="INR",
+        lot_size=400,
+        tick_size=0.05,
+        provider_symbols={"yahoo": "INFY.NS"},
+        metadata={"country": "IN", "underlying": "NSE:INFY", "fno_symbol": "INFY", "style": "European"},
+    ),
+    Instrument(
+        canonical_symbol="NSE:ICICIBANK_OPT_REF",
+        name="ICICI Bank NSE Stock Options",
+        asset_class=AssetClass.OPTION,
+        exchange="NSE",
+        currency="INR",
+        lot_size=700,
+        tick_size=0.05,
+        provider_symbols={"yahoo": "ICICIBANK.NS"},
+        metadata={"country": "IN", "underlying": "NSE:ICICIBANK", "fno_symbol": "ICICIBANK", "style": "European"},
+    ),
+    Instrument(
+        canonical_symbol="NSE:SBIN_OPT_REF",
+        name="State Bank of India NSE Stock Options",
+        asset_class=AssetClass.OPTION,
+        exchange="NSE",
+        currency="INR",
+        lot_size=750,
+        tick_size=0.05,
+        provider_symbols={"yahoo": "SBIN.NS"},
+        metadata={"country": "IN", "underlying": "NSE:SBIN", "fno_symbol": "SBIN", "style": "European"},
     ),
     Instrument(
         canonical_symbol="US:UST10Y",
@@ -741,6 +811,10 @@ def get_instrument_by_symbol(canonical_symbol: str) -> Instrument | None:
     if ":" not in raw:
         return None
     prefix, ticker = raw.split(":", 1)
+    if prefix in ("NFO", "BFO"):
+        from app.engines.india_fno_master import build_option_instrument
+
+        return build_option_instrument(raw)
     if not _VALID_TICKER_RE.match(ticker):
         return None
 

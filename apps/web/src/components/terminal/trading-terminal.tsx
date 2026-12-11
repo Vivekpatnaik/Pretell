@@ -45,6 +45,7 @@ import {
 import { EquityChart } from "@/components/charts/equity-chart";
 import { GuidedAdvisorPanel } from "@/components/terminal/guided-advisor-panel";
 import { LiveBrokerModal } from "@/components/terminal/live-broker-modal";
+import { PwaInstallButton } from "@/components/terminal/pwa-install-button";
 import { QuantLabPanel } from "@/components/terminal/quant-lab-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -57,6 +58,7 @@ import {
   type CountryOption,
   engineApi,
   type FxRatesSnapshot,
+  generateIdempotencyKey,
   getEngineWsUrl,
   type HeldPositionAdvice,
   type IndicatorsResponse,
@@ -72,6 +74,7 @@ import {
   type QuoteResponse,
   type ScannerOpportunity,
   type ScanStrategyId,
+  type ShortTermPulseResponse,
   type TradeProposalResponse,
   type TradingControls,
 } from "@/lib/api/engine";
@@ -235,11 +238,14 @@ export function TradingTerminal() {
   const [sizingMode, setSizingMode] = useState<"risk_budget" | "half_kelly">("risk_budget");
   const sizingModeRef = useRef(sizingMode);
   sizingModeRef.current = sizingMode;
+  const [fnoFocus, setFnoFocus] = useState<{ symbol: string; nonce: number } | null>(null);
 
   const [quote, setQuote] = useState<QuoteResponse | null>(null);
   const [series, setSeries] = useState<MarketSeriesResponse | null>(null);
   const [marketSession, setMarketSession] = useState<MarketSessionStatus | null>(null);
   const [marketMood, setMarketMood] = useState<MarketMoodInfo | null>(null);
+  const [shortTermPulse, setShortTermPulse] = useState<ShortTermPulseResponse | null>(null);
+  const [loadingShortTerm, setLoadingShortTerm] = useState(false);
   const [fxRates, setFxRates] = useState<FxRatesSnapshot | null>(null);
   const [uiMode, setUiMode] = useState<"pro" | "beginner">("pro");
   const [proTicketExpanded, setProTicketExpanded] = useState<boolean>(false);
@@ -300,7 +306,7 @@ export function TradingTerminal() {
   const [takeProfitInput, setTakeProfitInput] = useState<string>("");
   const [adjustingLimits, setAdjustingLimits] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
-    typeof crypto !== "undefined" ? crypto.randomUUID() : `idem-${Date.now()}`
+    generateIdempotencyKey("idem")
   );
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submittingOrder, setSubmittingOrder] = useState(false);
@@ -505,22 +511,31 @@ export function TradingTerminal() {
     ) => {
       setLoadingMarket(true);
       setLoadingAi(true);
+      setLoadingShortTerm(true);
       setEngineError(null);
       setLiveBar(null);
       try {
-        const [q, s, ind, sess] = await Promise.all([
+        const [q, s, ind, sess, stPulse] = await Promise.all([
           engineApi.getQuote(symbol, forceRefresh),
           engineApi.getOhlcv(symbol, tf, 180, forceRefresh),
-          engineApi.getIndicators(symbol, tf, {
-            ...c4ConfigRef.current,
-            regime_gate: regimeGateRef.current,
-          }),
+          engineApi.getIndicators(
+            symbol,
+            tf,
+            {
+              ...c4ConfigRef.current,
+              regime_gate: regimeGateRef.current,
+            },
+            forceRefresh
+          ),
           engineApi.getMarketSession(symbol).catch(() => null),
+          engineApi.getShortTermAnalysis(symbol, forceRefresh).catch(() => null),
         ]);
         setQuote(q);
         setSeries(s);
         seriesBarsRef.current = s.bars || [];
         setIndicators(ind);
+        if (stPulse) setShortTermPulse(stPulse);
+        setLoadingShortTerm(false);
         if (sess) {
           setMarketSession(sess);
           if (typeof sess.utc_epoch_ms === "number" && sess.utc_epoch_ms > 0) {
@@ -537,6 +552,7 @@ export function TradingTerminal() {
             engineApi.proposeTrade(symbol, h, tf, {
               sizing_mode: sizingModeRef.current,
               regime_gate: regimeGateRef.current,
+              refresh: forceRefresh,
             }),
             engineApi.getNews(symbol),
             engineApi.getFundamentals(symbol),
@@ -546,6 +562,7 @@ export function TradingTerminal() {
             setProposal(prop);
             if (prop.market_session) setMarketSession(prop.market_session);
             if (prop.market_mood) setMarketMood(prop.market_mood);
+            if (prop.short_term_pulse) setShortTermPulse(prop.short_term_pulse);
           } else {
             setProposal(null);
           }
@@ -575,6 +592,7 @@ export function TradingTerminal() {
       } finally {
         setLoadingMarket(false);
         setLoadingAi(false);
+        setLoadingShortTerm(false);
       }
     },
     []
@@ -858,7 +876,7 @@ export function TradingTerminal() {
     const refreshLiveQuote = async () => {
       try {
         const [q, sess] = await Promise.all([
-          engineApi.getQuote(selectedSymbol),
+          engineApi.getQuote(selectedSymbol, marketSession?.is_open !== false),
           engineApi.getMarketSession(selectedSymbol).catch(() => null),
         ]);
         if (q && q.price !== null) {
@@ -879,10 +897,19 @@ export function TradingTerminal() {
     const refreshLiveBarsAndIndicators = async () => {
       if (marketSession && marketSession.is_open === false) return;
       try {
-        const [s, ind, mood] = await Promise.all([
-          engineApi.getOhlcv(selectedSymbol, timeframe, 180),
-          engineApi.getIndicators(selectedSymbol, timeframe),
-          engineApi.getMarketMood(selectedCountry).catch(() => null),
+        const [s, ind, mood, stPulse] = await Promise.all([
+          engineApi.getOhlcv(selectedSymbol, timeframe, 180, true),
+          engineApi.getIndicators(
+            selectedSymbol,
+            timeframe,
+            {
+              ...c4ConfigRef.current,
+              regime_gate: regimeGateRef.current,
+            },
+            true
+          ),
+          engineApi.getMarketMood(selectedCountry, true).catch(() => null),
+          engineApi.getShortTermAnalysis(selectedSymbol, true).catch(() => null),
         ]);
         if (s.bars && s.bars.length > 0) {
           setSeries(s);
@@ -890,6 +917,7 @@ export function TradingTerminal() {
         }
         if (ind.available) setIndicators(ind);
         if (mood) setMarketMood(mood);
+        if (stPulse) setShortTermPulse(stPulse);
       } catch {
         // ignore transient background refresh failure
       }
@@ -1054,12 +1082,27 @@ export function TradingTerminal() {
   };
 
   const handleSelectInstrument = (inst: Instrument) => {
-    setSelectedSymbol(inst.canonical_symbol);
+    const underlyingSym =
+      inst.asset_class === "option" &&
+      inst.exchange === "NSE" &&
+      typeof inst.metadata?.underlying === "string" &&
+      inst.metadata.underlying.startsWith("NSE:")
+        ? inst.metadata.underlying
+        : inst.canonical_symbol;
+    setSelectedSymbol(underlyingSym);
     setSelectedInstrumentMeta(inst);
     setStopLossInput("");
     setTakeProfitInput("");
     setConfirmOpen(false);
     setLastOrderResult(null);
+    if (inst.asset_class === "option" && inst.exchange === "NSE") {
+      const fnoSym =
+        typeof inst.metadata?.fno_symbol === "string"
+          ? inst.metadata.fno_symbol
+          : underlyingSym.replace(/^NSE:/, "").replace("NIFTY50", "NIFTY");
+      setFnoFocus((prev) => ({ symbol: fnoSym, nonce: (prev?.nonce ?? 0) + 1 }));
+      setActiveTab("quant_lab");
+    }
     if (uiMode === "beginner") {
       setOrderType("MARKET");
     }
@@ -1213,9 +1256,7 @@ export function TradingTerminal() {
         });
         setLastOrderResult(res);
       }
-      setIdempotencyKey(
-        typeof crypto !== "undefined" ? crypto.randomUUID() : `idem-${Date.now()}`
-      );
+      setIdempotencyKey(generateIdempotencyKey("idem"));
       await refreshAccountState();
       if (executionMode === "live" && brokerStatus?.connected) {
         engineApi
@@ -1251,8 +1292,7 @@ export function TradingTerminal() {
         order_type: "MARKET",
         quantity: qty,
         reference_price: currentPx ?? undefined,
-        idempotency_key:
-          typeof crypto !== "undefined" ? crypto.randomUUID() : `close-${Date.now()}`,
+        idempotency_key: generateIdempotencyKey("close"),
       });
       setLastOrderResult(res);
       await refreshAccountState();
@@ -1657,6 +1697,127 @@ export function TradingTerminal() {
     };
   }, [ticketPrice, validTicketQty, stopLossInput, takeProfitInput, proposal?.proposal.stop_loss, proposal?.proposal.take_profit]);
 
+  const renderShortTermBox = ({
+    subtitle,
+    pulse,
+    fallbackBadge,
+    fallbackNote,
+    priceBlock,
+  }: {
+    subtitle: string;
+    pulse: ShortTermPulseResponse | null | undefined;
+    fallbackBadge: string;
+    fallbackNote: string;
+    priceBlock: React.ReactNode;
+  }) => (
+    <div
+      className={`space-y-2 rounded-lg border p-3 ${
+        pulse?.bias === "BULLISH"
+          ? "border-emerald-600/40 bg-emerald-500/5"
+          : pulse?.bias === "BEARISH"
+            ? "border-red-500/40 bg-red-500/5"
+            : "border-[var(--border)] bg-[var(--surface-alt)]"
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-[10px] font-semibold uppercase text-[var(--muted-foreground)]">{subtitle}</div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-2">
+            <Badge
+              variant={
+                pulse?.bias === "BULLISH" ? "default" : pulse?.bias === "BEARISH" ? "danger" : "warning"
+              }
+            >
+              {pulse?.available ? pulse.verdict_badge : fallbackBadge}
+            </Badge>
+            {pulse?.available && (
+              <span className="font-mono text-xs font-bold">
+                Score: {pulse.composite_score > 0 ? "+" : ""}
+                {pulse.composite_score}/100
+              </span>
+            )}
+          </div>
+        </div>
+        {priceBlock}
+      </div>
+
+      {pulse?.available && pulse.timeframes.length > 0 ? (
+        <>
+          <div className="grid grid-cols-3 gap-1.5">
+            {pulse.timeframes.map((tfItem) => (
+              <div
+                key={tfItem.timeframe}
+                className="rounded border border-[var(--border)] bg-[var(--card)] p-2 text-center"
+              >
+                <div className="text-[10px] font-semibold text-[var(--muted-foreground)]">{tfItem.label}</div>
+                <div
+                  className={`font-bold ${
+                    tfItem.stance === "BUY"
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : tfItem.stance === "SELL"
+                        ? "text-red-600 dark:text-red-400"
+                        : "text-amber-600 dark:text-amber-300"
+                  }`}
+                >
+                  {tfItem.stance === "BUY" ? "BULLISH" : tfItem.stance === "SELL" ? "BEARISH" : "SIDEWAYS"}
+                </div>
+                <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                  {tfItem.score > 0 ? "+" : ""}
+                  {tfItem.score} · RSI {tfItem.rsi14 != null ? tfItem.rsi14.toFixed(0) : "—"}
+                </div>
+              </div>
+            ))}
+          </div>
+          {pulse.live_prediction?.available && (
+            <div className="rounded border border-indigo-500/30 bg-[var(--card)] px-2.5 py-2 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-[var(--foreground)]">
+                  Live Intraday ML Prediction ({pulse.live_prediction.bars_trained}×15m bars)
+                </span>
+                <span className="font-mono font-bold">
+                  Target{" "}
+                  <span
+                    className={
+                      pulse.live_prediction.signal === "BULLISH"
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : pulse.live_prediction.signal === "BEARISH"
+                          ? "text-red-600 dark:text-red-400"
+                          : "text-[var(--foreground)]"
+                    }
+                  >
+                    {pulse.live_prediction.predicted_price ?? "—"}
+                  </span>{" "}
+                  ({(pulse.live_prediction.expected_return_pct ?? 0) >= 0 ? "+" : ""}
+                  {pulse.live_prediction.expected_return_pct ?? 0}% · Up {pulse.live_prediction.prob_up_pct ?? 50}% · OOS{" "}
+                  {pulse.live_prediction.oos_accuracy_pct ?? 50}%)
+                </span>
+              </div>
+              {pulse.live_prediction.horizons && (
+                <div className="mt-1 flex flex-wrap gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
+                  {Object.entries(pulse.live_prediction.horizons).map(([hk, hv]) => (
+                    <span key={hk}>
+                      <strong>{hk.toUpperCase()}:</strong> {hv.predicted_price} ({hv.expected_return_pct >= 0 ? "+" : ""}
+                      {hv.expected_return_pct}%, Up {hv.prob_up_pct}%)
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {pulse.reasons.length > 0 && (
+            <ul className="space-y-0.5 text-[11px] text-[var(--muted-foreground)]">
+              {pulse.reasons.slice(0, 4).map((r, i) => (
+                <li key={i}>• {r}</li>
+              ))}
+            </ul>
+          )}
+        </>
+      ) : (
+        <p className="text-[11px] text-[var(--muted-foreground)]">{pulse?.error_detail || fallbackNote}</p>
+      )}
+    </div>
+  );
+
   return (
     <div
       className="min-h-screen bg-[#f8fafc] text-[#0f172a] transition-colors dark:bg-[#090b10] dark:text-[#f4f4f5]"
@@ -1800,6 +1961,9 @@ export function TradingTerminal() {
               >
                 {marketMood.symbol}: {marketMood.mood === "RISK_ON" ? "Risk-ON" : marketMood.mood === "RISK_OFF" ? "Risk-OFF" : "Neutral"}
                 {marketMood.change_pct != null ? ` (${marketMood.change_pct >= 0 ? "+" : ""}${marketMood.change_pct.toFixed(2)}%)` : ""}
+                {marketMood.short_term?.available
+                  ? ` · ST ${marketMood.short_term.bias} (${marketMood.short_term.composite_score > 0 ? "+" : ""}${marketMood.short_term.composite_score})`
+                  : ""}
               </Badge>
             )}
             <Button
@@ -1817,6 +1981,7 @@ export function TradingTerminal() {
               <Lock className="h-3 w-3" />
               LIVE LOCKED
             </Badge>
+            <PwaInstallButton />
             <Button
               size="sm"
               variant="outline"
@@ -2263,6 +2428,102 @@ export function TradingTerminal() {
               </CardContent>
             </Card>
 
+            {/* Live Short-Term Market Analysis (5m · 15m · 1h Bullish vs Bearish — Real Exchange Data) */}
+            <Card className="border-indigo-500/30 bg-[var(--card)]">
+              <CardContent className="space-y-3 pt-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold uppercase tracking-wide text-[var(--foreground)]">
+                      Live Short-Term Market Analysis (5m · 15m · 1h)
+                    </span>
+                    <Badge variant="neutral">REAL EXCHANGE BARS</Badge>
+                    {shortTermPulse?.available && (
+                      <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                        Source: {shortTermPulse.data_source}
+                        {shortTermPulse.latest_bar_iso
+                          ? ` · Bar ${new Date(shortTermPulse.latest_bar_iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                          : ""}
+                      </span>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={loadingShortTerm}
+                    onClick={async () => {
+                      setLoadingShortTerm(true);
+                      try {
+                        const [st, mm] = await Promise.all([
+                          engineApi.getShortTermAnalysis(selectedSymbol, true),
+                          engineApi.getMarketMood(selectedCountry, true).catch(() => null),
+                        ]);
+                        setShortTermPulse(st);
+                        if (mm) setMarketMood(mm);
+                      } finally {
+                        setLoadingShortTerm(false);
+                      }
+                    }}
+                  >
+                    <RefreshCw className={`h-3 w-3 ${loadingShortTerm ? "animate-spin" : ""}`} />
+                    {loadingShortTerm ? "Syncing..." : "Refresh Live ST"}
+                  </Button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                  {renderShortTermBox({
+                    subtitle: `${selectedSymbol} · Short-Term Direction`,
+                    pulse: shortTermPulse,
+                    fallbackBadge: loadingShortTerm && !shortTermPulse ? "CHECKING..." : shortTermPulse?.verdict_badge || "LOADING...",
+                    fallbackNote: "Fetching real 5m / 15m / 1h intraday bars...",
+                    priceBlock: shortTermPulse?.available && shortTermPulse.vwap_15m ? (
+                      <div className="text-right font-mono text-[11px]">
+                        <div>
+                          15m VWAP: <strong>{shortTermPulse.vwap_15m}</strong>
+                        </div>
+                        <div
+                          className={
+                            shortTermPulse.vwap_status === "ABOVE VWAP"
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : shortTermPulse.vwap_status === "BELOW VWAP"
+                                ? "text-red-600 dark:text-red-400"
+                                : "text-[var(--muted-foreground)]"
+                          }
+                        >
+                          {shortTermPulse.vwap_status} · RSI {shortTermPulse.rsi14_15m ?? "—"}
+                        </div>
+                      </div>
+                    ) : null,
+                  })}
+
+                  {renderShortTermBox({
+                    subtitle: `Overall Market Benchmark (${marketMood?.symbol || selectedCountry}) · Short-Term`,
+                    pulse: marketMood?.short_term,
+                    fallbackBadge: marketMood?.label || "CHECKING MARKET...",
+                    fallbackNote: marketMood?.guidance || "Fetching live index 5m / 15m / 1h market direction...",
+                    priceBlock: marketMood?.price ? (
+                      <div className="text-right font-mono text-[11px]">
+                        <div>
+                          <strong>{formatMoney(marketMood.price, marketMood.currency || "INR")}</strong>
+                        </div>
+                        <div
+                          className={
+                            (marketMood.change_pct ?? 0) >= 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-red-600 dark:text-red-400"
+                          }
+                        >
+                          {marketMood.change_pct != null
+                            ? `${marketMood.change_pct >= 0 ? "+" : ""}${marketMood.change_pct.toFixed(2)}%`
+                            : "—"}
+                          {marketMood.short_term?.vwap_15m ? ` · VWAP ${marketMood.short_term.vwap_15m}` : ""}
+                        </div>
+                      </div>
+                    ) : null,
+                  })}
+                </div>
+              </CardContent>
+            </Card>
+
             {/* Real-Time Beginner Guided 3-Step Action Card */}
             {uiMode === "beginner" && proposal && (
               <Card className="border-emerald-600/40 bg-emerald-500/5">
@@ -2377,7 +2638,11 @@ export function TradingTerminal() {
                               : "danger"
                         }
                       >
-                        {quote.is_delayed ? "DELAYED (REAL)" : "REAL-TIME"}
+                        {quote.is_delayed
+                          ? "DELAYED (REAL)"
+                          : marketSession?.is_open === false
+                            ? "OFFICIAL CLOSE"
+                            : "REAL-TIME"}
                         {quote.source ? ` · ${quote.source}` : ""}
                       </Badge>
                     )}
@@ -2424,6 +2689,22 @@ export function TradingTerminal() {
                     <span className="text-[var(--muted-foreground)]">
                       {activeInstrument?.name}
                     </span>
+                    {selectedSymbol.startsWith("NSE:") && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const fnoSym = selectedSymbol
+                            .slice(4)
+                            .replace(/_OPT_REF$/, "")
+                            .replace("NIFTY50", "NIFTY");
+                          setFnoFocus((prev) => ({ symbol: fnoSym, nonce: (prev?.nonce ?? 0) + 1 }));
+                          setActiveTab("quant_lab");
+                        }}
+                      >
+                        NSE Options Chain →
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -3173,6 +3454,12 @@ alertcondition(strongSell and not strongSell[1], title="Strong Sell", message="{
                     selectedCountry={selectedCountry}
                     liveSpot={quote?.price}
                     liveHv20={indicators?.snapshot?.hv20}
+                    executionMode={executionMode}
+                    liveReady={liveReady}
+                    fnoFocus={fnoFocus}
+                    onOrderExecuted={() => {
+                      void refreshAccountState();
+                    }}
                     onSelectSymbol={(sym) => {
                       setSelectedSymbol(sym);
                     }}
@@ -3629,12 +3916,23 @@ alertcondition(strongSell and not strongSell[1], title="Strong Sell", message="{
                               <div className="space-y-2 rounded-lg border border-sky-600/30 bg-[var(--card)] p-3 text-xs">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="font-bold text-[var(--foreground)]">
-                                    10-Year Historical Behaviour AI Prediction ({proposal.ml_prediction.years_covered} yrs /{" "}
-                                    {proposal.ml_prediction.bars_trained?.toLocaleString()} daily bars)
+                                    Live-Synced 10Y + Intraday ML Prediction ({proposal.ml_prediction.years_covered} yrs /{" "}
+                                    {proposal.ml_prediction.bars_trained?.toLocaleString()} daily bars
+                                    {proposal.ml_prediction.live_spot != null
+                                      ? ` · Live Spot ${proposal.ml_prediction.live_spot}`
+                                      : ""}
+                                    )
                                   </span>
-                                  <Badge variant="neutral">
-                                    OOS Accuracy: {proposal.ml_prediction.oos_accuracy_pct}%
-                                  </Badge>
+                                  <div className="flex items-center gap-1.5">
+                                    {proposal.ml_prediction.predicted_target_price != null && (
+                                      <Badge variant="default">
+                                        Target: {proposal.ml_prediction.predicted_target_price}
+                                      </Badge>
+                                    )}
+                                    <Badge variant="neutral">
+                                      OOS Accuracy: {proposal.ml_prediction.oos_accuracy_pct}%
+                                    </Badge>
+                                  </div>
                                 </div>
 
                                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -3663,6 +3961,11 @@ alertcondition(strongSell and not strongSell[1], title="Strong Sell", message="{
                                         Up {h.prob_up_pct}% ({h.expected_return_pct >= 0 ? "+" : ""}
                                         {h.expected_return_pct}%)
                                       </div>
+                                      {h.predicted_price != null && (
+                                        <div className="font-mono text-[10px] font-semibold text-sky-700 dark:text-sky-400">
+                                          Target: {h.predicted_price}
+                                        </div>
+                                      )}
                                       <div className="text-[10px] text-[var(--muted-foreground)]">
                                         Val Acc {h.oos_accuracy_pct}% · Exp {h.oos_expectancy_pct >= 0 ? "+" : ""}
                                         {h.oos_expectancy_pct}%

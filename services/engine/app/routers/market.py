@@ -150,10 +150,10 @@ async def stream_market(websocket: WebSocket, canonical_symbol: str, timeframe: 
                 pass
             return
 
-    # Non-crypto assets on free tier: cache-respecting 8s polling to avoid 429 bursts
+    # Non-crypto assets: live exchange polling (3s while market open, 15s when closed)
     try:
         while True:
-            quote = await market_data_router.get_quote(instrument)
+            quote = await market_data_router.get_quote(instrument, force_refresh=True)
             await websocket.send_json(
                 {
                     "type": "quote",
@@ -171,6 +171,10 @@ async def stream_market(websocket: WebSocket, canonical_symbol: str, timeframe: 
                     "error_detail": quote.error_detail,
                 }
             )
-            await asyncio.sleep(8)
+            try:
+                sess_open = bool(get_market_session_status(instrument).get("is_open"))
+            except Exception:
+                sess_open = False
+            await asyncio.sleep(3 if sess_open else 15)
     except WebSocketDisconnect:
         return

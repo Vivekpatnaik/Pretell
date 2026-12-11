@@ -70,6 +70,77 @@ export interface FxRatesSnapshot {
   currencies: Record<string, { code: string; symbol: string; name: string; decimals: number }>;
 }
 
+export interface ShortTermTimeframeItem {
+  timeframe: string;
+  label: string;
+  stance: "BUY" | "SELL" | "HOLD";
+  verdict_label: string;
+  score: number;
+  last_close?: number | null;
+  ema9?: number | null;
+  ema20?: number | null;
+  vwap?: number | null;
+  rsi14?: number | null;
+  macd_hist?: number | null;
+  supertrend_dir?: number | null;
+  trend_regime?: string;
+  bar_change_pct?: number;
+}
+
+export interface IntradayPredictionHorizon {
+  label: string;
+  bars_ahead: number;
+  prob_up_pct: number;
+  expected_return_pct: number;
+  predicted_price: number;
+  oos_accuracy_pct: number;
+  signal: "BULLISH" | "BEARISH" | "NEUTRAL";
+  top_drivers: string[];
+}
+
+export interface IntradayLivePrediction {
+  available: boolean;
+  reason?: string;
+  timeframe?: string;
+  bars_trained?: number;
+  live_spot?: number;
+  live_bar_iso?: string;
+  active_key?: string;
+  signal?: "BULLISH" | "BEARISH" | "NEUTRAL";
+  prob_up_pct?: number;
+  expected_return_pct?: number;
+  predicted_price?: number;
+  oos_accuracy_pct?: number;
+  top_drivers?: string[];
+  horizons?: Record<string, IntradayPredictionHorizon>;
+}
+
+export interface ShortTermPulseResponse {
+  available: boolean;
+  canonical_symbol: string;
+  bias: "BULLISH" | "BEARISH" | "SIDEWAYS" | "UNAVAILABLE";
+  verdict_badge: string;
+  composite_score: number;
+  price?: number | null;
+  change_pct?: number | null;
+  currency?: string;
+  vwap_15m?: number | null;
+  vwap_status?: string;
+  ema9_15m?: number | null;
+  ema20_15m?: number | null;
+  rsi14_15m?: number | null;
+  supertrend_dir_15m?: number | null;
+  data_source?: string;
+  is_delayed?: boolean;
+  latest_bar_iso?: string | null;
+  market_session?: MarketSessionStatus;
+  live_prediction?: IntradayLivePrediction;
+  timeframes: ShortTermTimeframeItem[];
+  reasons: string[];
+  error_detail?: string;
+  evaluated_at?: string;
+}
+
 export interface MarketMoodInfo {
   available: boolean;
   country?: string;
@@ -81,6 +152,7 @@ export interface MarketMoodInfo {
   mood: "RISK_ON" | "NEUTRAL" | "RISK_OFF";
   label: string;
   guidance?: string;
+  short_term?: ShortTermPulseResponse;
 }
 
 export interface MTFConfluenceItem {
@@ -488,19 +560,24 @@ export interface TradeProposalResponse {
     reason?: string;
     years_covered?: number;
     bars_trained?: number;
+    live_spot?: number;
+    live_bar_iso?: string;
     active_horizon_key?: string;
     prob_up_pct?: number;
     expected_return_pct?: number;
+    predicted_target_price?: number;
     oos_accuracy_pct?: number;
     predicted_regime?: string;
     optimal_hold_duration?: string;
     feature_drivers?: string[];
+    intraday?: IntradayLivePrediction;
     horizons?: Record<
       string,
       {
         days: number;
         prob_up_pct: number;
         expected_return_pct: number;
+        predicted_price?: number;
         oos_accuracy_pct: number;
         oos_expectancy_pct: number;
         signal: "BULLISH" | "BEARISH" | "NEUTRAL";
@@ -539,6 +616,7 @@ export interface TradeProposalResponse {
   scoreboard?: IndicatorScoreItem[];
   regime?: IndicatorsResponse["regime"];
   mtf_confluence?: MTFConfluenceSummary;
+  short_term_pulse?: ShortTermPulseResponse;
   market_mood?: MarketMoodInfo;
   pre_trade_checklist?: PreTradeChecklist;
   historical_proof?: HistoricalProofInfo;
@@ -650,6 +728,201 @@ export interface BlackScholesResponse {
     current_bs_pnl_lot: number;
     delta: number;
   }>;
+}
+
+export type OptionSpreadStrategyType =
+  | "BULL_CALL_SPREAD"
+  | "BEAR_PUT_SPREAD"
+  | "STRADDLE_LONG"
+  | "IRON_CONDOR";
+
+export interface SpreadStrategyResponse {
+  strategy_type: OptionSpreadStrategyType;
+  title: string;
+  spot: number;
+  lot_size: number;
+  net_debit_per_unit: number;
+  is_credit: boolean;
+  capital_required_1_lot: number;
+  max_loss_1_lot: number;
+  max_profit_1_lot: number | "Unlimited";
+  breakeven: number | null;
+  theta_decay_saved_pct: number;
+  net_greeks: {
+    delta: number;
+    gamma: number;
+    theta_daily: number;
+    vega_per_1pct: number;
+  };
+  legs: Array<{
+    action: "BUY" | "SELL";
+    type: "CE" | "PE";
+    strike: number;
+    fair_price: number;
+    delta: number;
+    theta_daily: number;
+  }>;
+  payoff_curve: Array<{
+    spot: number;
+    expiry_pnl_lot: number;
+    current_bs_pnl_lot: number;
+    delta: number;
+  }>;
+}
+
+export interface StrikeLadderRow {
+  strike: number;
+  is_atm: boolean;
+  ce_fair_value: number;
+  ce_delta: number;
+  ce_theta: number;
+  ce_tag: string;
+  ce_oi: number | null;
+  ce_chg_oi: number | null;
+  ce_ltp: number | null;
+  ce_bid?: number | null;
+  ce_ask?: number | null;
+  ce_iv?: number | null;
+  ce_canonical_symbol?: string | null;
+  ce_trading_symbol?: string | null;
+  ce_lot_size?: number | null;
+  pe_fair_value: number;
+  pe_delta: number;
+  pe_theta: number;
+  pe_tag: string;
+  pe_oi: number | null;
+  pe_chg_oi: number | null;
+  pe_ltp: number | null;
+  pe_bid?: number | null;
+  pe_ask?: number | null;
+  pe_iv?: number | null;
+  pe_canonical_symbol?: string | null;
+  pe_trading_symbol?: string | null;
+  pe_lot_size?: number | null;
+}
+
+export interface FnoUnderlyingEntry {
+  exchange: "NSE" | "BSE";
+  fno_segment: "NFO" | "BFO";
+  symbol: string;
+  name: string;
+  asset_type: string;
+  spot_symbol: string;
+  lot_size: number;
+  contracts_count: number;
+  expiries_count: number;
+}
+
+export interface FnoUniverseResponse {
+  exchange_filter: string;
+  asset_type_filter?: string;
+  source: string;
+  total: number;
+  indices_count: number;
+  stocks_count: number;
+  underlyings: FnoUnderlyingEntry[];
+}
+
+export interface FnoExpiryOption {
+  expiry_iso: string;
+  expiry_nse: string;
+  days_to_expiry: number;
+  lot_size: number;
+  weekly: boolean;
+}
+
+export interface IndiaFnoDeskResponse {
+  underlying: string;
+  exchange?: "NSE" | "BSE";
+  fno_segment?: "NFO" | "BFO";
+  asset_type?: "INDEX" | "EQUITY";
+  label: string;
+  canonical_symbol: string;
+  spot: number;
+  benchmark_vol_pct: number;
+  vol_source: string;
+  hv20: number | null;
+  expiries?: FnoExpiryOption[];
+  selected_expiry?: string;
+  sebi_expiry: {
+    underlying: string;
+    exchange?: string;
+    fno_segment?: string;
+    label: string;
+    canonical_symbol: string;
+    expiry_cycle: string;
+    lot_size: number;
+    strike_step: number;
+    ist_now_str: string;
+    next_expiry_date: string;
+    next_expiry_label: string;
+    days_to_expiry: number;
+    is_expiry_day: boolean;
+    in_vwap_settlement_window: boolean;
+    sebi_rule_note: string;
+  };
+  spot_structure_15m: {
+    vwap_15m: number | null;
+    ema20_15m: number | null;
+    rsi14_15m: number | null;
+    supertrend_dir_15m: number | null;
+    pdh: number | null;
+    pdl: number | null;
+    pdc: number | null;
+    vwap_bias: string;
+    range_context: string;
+  };
+  india_vix: {
+    available: boolean;
+    value: number | null;
+    change_pct?: number;
+    regime: string;
+    guidance: string;
+  };
+  option_chain: {
+    available: boolean;
+    reason?: string;
+    source?: string;
+    expiry_used?: string;
+    expiry_dates?: string[];
+    underlying_value?: number | null;
+    total_ce_oi?: number;
+    total_pe_oi?: number;
+    pcr?: number | null;
+    pcr_signal?: string;
+    max_call_oi_strike?: number | null;
+    max_call_oi?: number | null;
+    max_put_oi_strike?: number | null;
+    max_put_oi?: number | null;
+    max_pain_strike?: number | null;
+  };
+  strike_ladder: {
+    atm_strike: number;
+    recommended_ce_buy: {
+      strike: number;
+      fair_value: number;
+      ltp?: number | null;
+      delta: number;
+      theta_daily: number;
+      canonical_symbol?: string | null;
+      lot_size?: number | null;
+    } | null;
+    recommended_pe_buy: {
+      strike: number;
+      fair_value: number;
+      ltp?: number | null;
+      delta: number;
+      theta_daily: number;
+      canonical_symbol?: string | null;
+      lot_size?: number | null;
+    } | null;
+    ladder: StrikeLadderRow[];
+  };
+  spread_preview: SpreadStrategyResponse;
+  four_pillar_verdict: {
+    headline: string;
+    summary: string;
+  };
 }
 
 export interface TwapOrderResponse {
@@ -977,6 +1250,21 @@ export interface GuidedAdvisorResponse {
   honest_disclaimer: string;
 }
 
+export function generateIdempotencyKey(prefix = "idem"): string {
+  if (typeof globalThis !== "undefined" && typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  if (typeof globalThis !== "undefined" && typeof globalThis.crypto?.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    globalThis.crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function getApiBase(): string {
   if (typeof window !== "undefined") {
     const win = window as unknown as { __PRETELL_ENGINE_URL__?: string };
@@ -991,12 +1279,25 @@ function getApiBase(): string {
     } catch {
       // ignore URL parse error
     }
+    const host = window.location.hostname;
+    if (
+      host &&
+      host !== "localhost" &&
+      host !== "127.0.0.1" &&
+      !process.env.NEXT_PUBLIC_ENGINE_API_URL
+    ) {
+      return "/engine-api";
+    }
   }
   return (process.env.NEXT_PUBLIC_ENGINE_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 }
 
 export function getEngineWsUrl(symbol: string, timeframe = "1d"): string {
-  const wsBase = getApiBase().replace(/^http/i, "ws");
+  const base = getApiBase();
+  const wsBase =
+    base.startsWith("/") && typeof window !== "undefined"
+      ? `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.hostname}:8000`
+      : base.replace(/^http/i, "ws");
   return `${wsBase}/v1/market/ws/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}`;
 }
 
@@ -1082,8 +1383,15 @@ export const engineApi = {
   getMarketSession: (symbol: string) =>
     apiFetch<MarketSessionStatus>(`/v1/market/session/${encodeURIComponent(symbol)}`),
 
-  getMarketMood: (country: string) =>
-    apiFetch<MarketMoodInfo>(`/v1/analysis/market-mood?country=${encodeURIComponent(country)}`),
+  getMarketMood: (country: string, refresh = false) =>
+    apiFetch<MarketMoodInfo>(
+      `/v1/analysis/market-mood?country=${encodeURIComponent(country)}${refresh ? "&refresh=true" : ""}`
+    ),
+
+  getShortTermAnalysis: (symbol: string, refresh = false) =>
+    apiFetch<ShortTermPulseResponse>(
+      `/v1/analysis/short-term/${encodeURIComponent(symbol)}${refresh ? "?refresh=true" : ""}`
+    ),
 
   getPortfolioAdvisor: () =>
     apiFetch<{
@@ -1110,7 +1418,8 @@ export const engineApi = {
       rsi_buy?: number;
       rsi_sell?: number;
       regime_gate?: boolean;
-    }
+    },
+    refresh = false
   ) => {
     const qs = new URLSearchParams({ timeframe });
     if (c4Params?.ema_len) qs.set("c4_ema_len", String(c4Params.ema_len));
@@ -1119,6 +1428,7 @@ export const engineApi = {
     if (c4Params?.rsi_buy) qs.set("c4_rsi_buy", String(c4Params.rsi_buy));
     if (c4Params?.rsi_sell) qs.set("c4_rsi_sell", String(c4Params.rsi_sell));
     if (c4Params?.regime_gate !== undefined) qs.set("regime_gate", String(c4Params.regime_gate));
+    if (refresh) qs.set("refresh", "true");
     return apiFetch<IndicatorsResponse>(
       `/v1/analysis/indicators/${encodeURIComponent(symbol)}?${qs.toString()}`
     );
@@ -1151,7 +1461,7 @@ export const engineApi = {
     symbol: string,
     horizon: "intraday" | "swing" | "long_term",
     timeframe = "1d",
-    opts?: { sizing_mode?: "risk_budget" | "half_kelly"; regime_gate?: boolean }
+    opts?: { sizing_mode?: "risk_budget" | "half_kelly"; regime_gate?: boolean; refresh?: boolean }
   ) =>
     apiFetch<TradeProposalResponse>("/v1/analysis/propose", {
       method: "POST",
@@ -1161,6 +1471,7 @@ export const engineApi = {
         timeframe,
         sizing_mode: opts?.sizing_mode ?? "risk_budget",
         regime_gate: opts?.regime_gate ?? false,
+        refresh: opts?.refresh ?? false,
       }),
     }),
 
@@ -1194,6 +1505,56 @@ export const engineApi = {
     lot_size: number;
   }) =>
     apiFetch<BlackScholesResponse>("/v1/analysis/options/pricer", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getFnoUniverse: (
+    exchange: "ALL" | "NSE" | "BSE" = "ALL",
+    query = "",
+    assetType: "ALL" | "INDEX" | "EQUITY" = "ALL"
+  ) =>
+    apiFetch<FnoUniverseResponse>(
+      `/v1/analysis/options/fno-universe?exchange=${encodeURIComponent(exchange)}&query=${encodeURIComponent(query)}&asset_type=${encodeURIComponent(assetType)}`
+    ),
+
+  getOptionContractQuote: (canonicalSymbol: string) =>
+    apiFetch<{ instrument: Instrument; quote: QuoteResponse }>(
+      `/v1/analysis/options/contract-quote/${encodeURIComponent(canonicalSymbol)}`
+    ),
+
+  getIndiaFnoDesk: (params: {
+    underlying: string;
+    exchange?: "NSE" | "BSE";
+    expiry?: string;
+    volatility_pct?: number;
+    days_to_expiry?: number;
+    strategy_type?: OptionSpreadStrategyType;
+    width_steps?: number;
+  }) => {
+    const qs = new URLSearchParams({ underlying: params.underlying });
+    if (params.exchange) qs.set("exchange", params.exchange);
+    if (params.expiry) qs.set("expiry", params.expiry);
+    if (params.volatility_pct) qs.set("volatility_pct", String(params.volatility_pct));
+    if (params.days_to_expiry) qs.set("days_to_expiry", String(params.days_to_expiry));
+    if (params.strategy_type) qs.set("strategy_type", params.strategy_type);
+    if (params.width_steps) qs.set("width_steps", String(params.width_steps));
+    return apiFetch<IndiaFnoDeskResponse>(`/v1/analysis/options/india-desk?${qs.toString()}`);
+  },
+
+  buildOptionSpread: (payload: {
+    underlying: string;
+    canonical_symbol?: string;
+    spot?: number;
+    strike_step?: number;
+    days_to_expiry?: number;
+    volatility_pct?: number;
+    risk_free_rate_pct?: number;
+    lot_size?: number;
+    strategy_type: OptionSpreadStrategyType;
+    width_steps: number;
+  }) =>
+    apiFetch<SpreadStrategyResponse>("/v1/analysis/options/spread", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

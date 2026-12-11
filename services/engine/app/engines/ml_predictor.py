@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 
-from app.domain.models import AnalysisHorizon, AssetClass, Instrument, OHLCVBar, TradingControls
+from app.domain.models import AnalysisHorizon, AssetClass, DataStatus, Instrument, OHLCVBar, QuoteResponse, TradingControls
 from app.engines.fx import build_currency_context, convert_currency
 from app.engines.indicators import bars_to_dataframe
 
@@ -23,6 +23,50 @@ _HORIZON_BARS = {
 def _sigmoid(z: np.ndarray) -> np.ndarray:
     z_clip = np.clip(z, -20.0, 20.0)
     return 1.0 / (1.0 + np.exp(-z_clip))
+
+
+def sync_bars_with_live_quote(
+    bars: list[OHLCVBar], quote: QuoteResponse | None
+) -> list[OHLCVBar]:
+    """Patch the latest candle (or append today's live candle) using verified real quote prices."""
+    if not bars or quote is None:
+        return list(bars)
+    if quote.status not in (DataStatus.OK, DataStatus.DELAYED) or quote.price is None or quote.price <= 0:
+        return list(bars)
+
+    live_px = float(quote.price)
+    q_ts = int(quote.as_of.timestamp()) if quote.as_of else int(datetime.now(timezone.utc).timestamp())
+    out = list(bars)
+    last = out[-1]
+    last_date = datetime.fromtimestamp(int(last.time), tz=timezone.utc).date()
+    q_date = datetime.fromtimestamp(q_ts, tz=timezone.utc).date()
+
+    dh = float(quote.day_high) if quote.day_high and quote.day_high > 0 else live_px
+    dl = float(quote.day_low) if quote.day_low and quote.day_low > 0 else live_px
+    op = float(quote.open_price) if quote.open_price and quote.open_price > 0 else live_px
+    vol = float(quote.volume) if quote.volume and quote.volume >= 0 else last.volume
+
+    if q_date == last_date or abs(q_ts - int(last.time)) < 43200:
+        out[-1] = last.model_copy(
+            update={
+                "close": round(live_px, 6),
+                "high": round(max(float(last.high), live_px, dh), 6),
+                "low": round(min(float(last.low), live_px, dl), 6),
+                "volume": max(float(last.volume), vol),
+            }
+        )
+    elif q_ts > int(last.time):
+        out.append(
+            OHLCVBar(
+                time=q_ts,
+                open=round(op, 6),
+                high=round(max(op, live_px, dh), 6),
+                low=round(min(op, live_px, dl), 6),
+                close=round(live_px, 6),
+                volume=vol,
+            )
+        )
+    return out
 
 
 def _fit_l2_logistic(X: np.ndarray, y: np.ndarray, reg: float = 10.0, steps: int = 14) -> np.ndarray:
@@ -210,6 +254,8 @@ def train_and_predict_10y(
 
         prob_up = float(_sigmoid(np.array([w_cls[0] + float(x_live_full_z @ w_cls[1:])]))[0]) * 100.0
         exp_ret = float(w_reg[0] + float(x_live_full_z @ w_reg[1:])) * 100.0
+        live_spot_px = float(close[-1])
+        pred_price = round(live_spot_px * (1.0 + exp_ret / 100.0), 4)
 
         sig = "BULLISH" if (prob_up >= 55.0 and exp_ret > 0) else "BEARISH" if (prob_up <= 45.0 and exp_ret < 0) else "NEUTRAL"
         edge_score = (abs(prob_up - 50.0) / 50.0) * max(0.2, oos_acc / 100.0) * (1.0 + max(0.0, oos_exp))
@@ -234,6 +280,7 @@ def train_and_predict_10y(
             "days": h_days,
             "prob_up_pct": round(prob_up, 1),
             "expected_return_pct": round(exp_ret, 2),
+            "predicted_price": pred_price,
             "oos_accuracy_pct": round(oos_acc, 1),
             "oos_expectancy_pct": round(oos_exp, 2),
             "signal": sig,
@@ -252,6 +299,7 @@ def train_and_predict_10y(
     primary = horizon_results.get(best_key) or next(iter(horizon_results.values()))
     p_up = primary["prob_up_pct"]
     e_ret = primary["expected_return_pct"]
+    live_spot = round(float(close[-1]), 4)
 
     if p_up >= 58.0 and e_ret > 0.3:
         pred_regime = "Bullish Expansion"
@@ -276,14 +324,138 @@ def train_and_predict_10y(
         "available": True,
         "years_covered": years_covered,
         "bars_trained": len(df),
+        "live_spot": live_spot,
+        "live_bar_iso": datetime.fromtimestamp(ts_last, tz=timezone.utc).isoformat(),
         "active_horizon_key": best_key,
         "prob_up_pct": p_up,
         "expected_return_pct": e_ret,
+        "predicted_target_price": primary["predicted_price"],
         "oos_accuracy_pct": primary["oos_accuracy_pct"],
         "predicted_regime": pred_regime,
         "optimal_hold_duration": optimal_hold_label,
         "feature_drivers": primary["top_drivers"],
         "horizons": horizon_results,
+    }
+
+
+def train_and_predict_intraday(
+    bars_15m: list[OHLCVBar], live_price: float | None = None
+) -> dict:
+    """Real-time walk-forward ML prediction on live 15m exchange candles (next 1h & 4h session)."""
+    work_bars = list(bars_15m or [])
+    if work_bars and live_price is not None and live_price > 0:
+        last_b = work_bars[-1]
+        lp = float(live_price)
+        work_bars[-1] = last_b.model_copy(
+            update={
+                "close": round(lp, 6),
+                "high": round(max(float(last_b.high), lp), 6),
+                "low": round(min(float(last_b.low), lp), 6),
+            }
+        )
+
+    df = bars_to_dataframe(work_bars)
+    if df.empty or len(df) < 45:
+        return {
+            "available": False,
+            "reason": "Need at least 45 real 15m candles for live intraday ML prediction",
+            "bars_trained": len(df),
+            "horizons": {},
+        }
+
+    X_all, feature_names = _build_feature_matrix(df)
+    close = df["close"].to_numpy(dtype=float)
+    x_live_raw = X_all[-1]
+    live_spot = round(float(close[-1]), 4)
+    ts_last = int(df["time"].iloc[-1])
+
+    warmup = 15
+    intraday_steps = {"1h": ("Next 1 Hour (4×15m)", 4), "4h": ("Next 4 Hours (16×15m)", 16)}
+    horizons: dict[str, dict] = {}
+    best_key = "1h"
+    best_edge = -1.0
+
+    for h_key, (h_label, step_bars) in intraday_steps.items():
+        if len(df) <= warmup + step_bars + 18:
+            continue
+        valid_end = len(df) - step_bars
+        X_sub = X_all[warmup:valid_end]
+        fwd_ret = (close[warmup + step_bars : len(df)] - close[warmup:valid_end]) / np.maximum(
+            close[warmup:valid_end], 1e-9
+        )
+        y_cls = (fwd_ret > 0.0).astype(float)
+
+        split = max(14, int(0.78 * len(X_sub)))
+        if len(X_sub) - split < 6:
+            split = len(X_sub) - 6
+        X_tr, y_cls_tr = X_sub[:split], y_cls[:split]
+        X_te, y_cls_te = X_sub[split:], y_cls[split:]
+
+        mean_tr = X_tr.mean(axis=0)
+        std_tr = np.where(X_tr.std(axis=0) < 1e-8, 1.0, X_tr.std(axis=0))
+        X_tr_z = np.clip((X_tr - mean_tr) / std_tr, -4.0, 4.0)
+        X_te_z = np.clip((X_te - mean_tr) / std_tr, -4.0, 4.0)
+
+        w_oos = _fit_l2_logistic(X_tr_z, y_cls_tr, reg=12.0)
+        te_probs = _sigmoid(w_oos[0] + X_te_z @ w_oos[1:])
+        oos_acc = float(np.mean((te_probs >= 0.5).astype(float) == y_cls_te)) * 100.0
+
+        mean_full = X_sub.mean(axis=0)
+        std_full = np.where(X_sub.std(axis=0) < 1e-8, 1.0, X_sub.std(axis=0))
+        X_full_z = np.clip((X_sub - mean_full) / std_full, -4.0, 4.0)
+        x_live_z = np.clip((x_live_raw - mean_full) / std_full, -4.0, 4.0)
+
+        w_cls = _fit_l2_logistic(X_full_z, y_cls, reg=12.0)
+        w_reg = _fit_ridge(X_full_z, np.clip(fwd_ret, -0.10, 0.10), reg=30.0)
+
+        prob_up = float(_sigmoid(np.array([w_cls[0] + float(x_live_z @ w_cls[1:])]))[0]) * 100.0
+        exp_ret = float(w_reg[0] + float(x_live_z @ w_reg[1:])) * 100.0
+        pred_px = round(live_spot * (1.0 + exp_ret / 100.0), 4)
+        sig = "BULLISH" if (prob_up >= 54.0 and exp_ret > 0) else "BEARISH" if (prob_up <= 46.0 and exp_ret < 0) else "NEUTRAL"
+
+        contribs = [(feature_names[j], float(w_cls[j + 1] * x_live_z[j])) for j in range(len(feature_names))]
+        contribs.sort(key=lambda item: abs(item[1]), reverse=True)
+        top_drivers = [f"{name} ({val:+.2f})" for name, val in contribs[:3]]
+
+        edge = abs(prob_up - 50.0) * max(0.3, oos_acc / 100.0)
+        if edge > best_edge:
+            best_edge = edge
+            best_key = h_key
+
+        horizons[h_key] = {
+            "label": h_label,
+            "bars_ahead": step_bars,
+            "prob_up_pct": round(prob_up, 1),
+            "expected_return_pct": round(exp_ret, 2),
+            "predicted_price": pred_px,
+            "oos_accuracy_pct": round(oos_acc, 1),
+            "signal": sig,
+            "top_drivers": top_drivers,
+        }
+
+    if not horizons:
+        return {
+            "available": False,
+            "reason": "Not enough 15m candles after warmup for intraday prediction",
+            "bars_trained": len(df),
+            "horizons": {},
+        }
+
+    prim = horizons.get(best_key) or next(iter(horizons.values()))
+    return {
+        "available": True,
+        "timeframe": "15m",
+        "bars_trained": len(df),
+        "live_spot": live_spot,
+        "live_bar_iso": datetime.fromtimestamp(ts_last, tz=timezone.utc).isoformat(),
+        "active_key": best_key,
+        "signal": prim["signal"],
+        "prob_up_pct": prim["prob_up_pct"],
+        "expected_return_pct": prim["expected_return_pct"],
+        "predicted_price": prim["predicted_price"],
+        "oos_accuracy_pct": prim["oos_accuracy_pct"],
+        "top_drivers": prim["top_drivers"],
+        "horizons": horizons,
     }
 
 

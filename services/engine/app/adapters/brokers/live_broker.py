@@ -20,7 +20,7 @@ import httpx
 
 from app.adapters.brokers.base import BrokerAdapter
 from app.core.config import get_settings
-from app.domain.models import ExecutionMode, Instrument, OrderRequest, OrderSide, OrderType
+from app.domain.models import AssetClass, ExecutionMode, Instrument, OrderRequest, OrderSide, OrderType
 
 _DHAN_SCRIP_MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
 _UPSTOX_NSE_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
@@ -94,6 +94,12 @@ class LiveBrokerAdapter(BrokerAdapter):
         if prov == "alpaca":
             return bool(creds.get("alpaca_api_key") and creds.get("alpaca_api_secret"))
         return False
+
+    def get_upstox_access_token(self) -> str | None:
+        prov, creds = self._effective_config()
+        if prov == "upstox":
+            return creds.get("upstox_access_token")
+        return None
 
     async def verify_and_status(self) -> dict[str, Any]:
         settings = get_settings()
@@ -175,12 +181,13 @@ class LiveBrokerAdapter(BrokerAdapter):
         return base
 
     async def _resolve_dhan_security_id(self, instrument: Instrument) -> tuple[str, str]:
+        is_option = instrument.asset_class == AssetClass.OPTION and instrument.exchange in ("NFO", "BFO")
+        exch = "BSE" if (instrument.exchange.upper() in ("BSE", "BFO")) else "NSE"
+        seg = ("BSE_FNO" if exch == "BSE" else "NSE_FNO") if is_option else ("BSE_EQ" if exch == "BSE" else "NSE_EQ")
+
         if instrument.metadata.get("dhan_security_id"):
-            seg = "BSE_EQ" if instrument.exchange.upper() == "BSE" else "NSE_EQ"
             return str(instrument.metadata["dhan_security_id"]), seg
 
-        exch = "BSE" if instrument.exchange.upper() == "BSE" else "NSE"
-        seg = "BSE_EQ" if exch == "BSE" else "NSE_EQ"
         raw_sym = instrument.canonical_symbol.split(":", 1)[-1].upper()
 
         now = time.time()
@@ -193,17 +200,38 @@ class LiveBrokerAdapter(BrokerAdapter):
                 for row in reader:
                     exm = (row.get("SEM_EXM_EXCH_ID") or "").strip().upper()
                     series = (row.get("SEM_SERIES") or "").strip().upper()
+                    inst_name = (row.get("SEM_INSTRUMENT_NAME") or "").strip().upper()
                     sym = (row.get("SEM_TRADING_SYMBOL") or "").strip().upper()
                     sid = (row.get("SEM_SMST_SECURITY_ID") or "").strip()
                     if exm in ("NSE", "BSE") and series in ("EQ", "BE", "") and sym and sid:
                         mapping.setdefault((exm, sym), sid)
                         if sym.endswith("-EQ"):
                             mapping.setdefault((exm, sym[:-3]), sid)
+                    if is_option and exm in ("NSE", "BSE") and inst_name in ("OPTIDX", "OPTSTK") and sid:
+                        und_sym = (row.get("SEM_CUSTOM_SYMBOL") or sym).strip().upper()
+                        exp_dt = (row.get("SEM_EXPIRY_DATE") or "").strip()[:10]
+                        opt_t = (row.get("SEM_OPTION_TYPE") or "").strip().upper()
+                        try:
+                            strk = float(row.get("SEM_STRIKE_PRICE") or 0)
+                        except Exception:
+                            strk = 0.0
+                        if sym and opt_t in ("CE", "PE") and strk > 0 and exp_dt:
+                            base_und = und_sym.split()[0] if " " in und_sym else sym.split("-")[0]
+                            opt_key = f"{exm}_OPT:{base_und}:{exp_dt}:{strk:g}:{opt_t}"
+                            mapping.setdefault((exm, opt_key), sid)
                 if mapping:
                     self._dhan_sec_cache = mapping
                     self._dhan_cache_ts = now
 
-        sec_id = self._dhan_sec_cache.get((exch, raw_sym))
+        if is_option:
+            meta = instrument.metadata or {}
+            und = str(meta.get("underlying") or "").upper()
+            exp_iso = str(meta.get("expiry_date") or "")
+            strk = float(meta.get("strike_price") or 0)
+            opt_t = str(meta.get("option_type") or "").upper()
+            sec_id = self._dhan_sec_cache.get((exch, f"{exch}_OPT:{und}:{exp_iso}:{strk:g}:{opt_t}"))
+        else:
+            sec_id = self._dhan_sec_cache.get((exch, raw_sym))
         if not sec_id:
             raise ValueError(f"Could not resolve DhanHQ securityId for {instrument.canonical_symbol}")
         return sec_id, seg
@@ -212,7 +240,8 @@ class LiveBrokerAdapter(BrokerAdapter):
         if instrument.metadata.get("upstox_instrument_token"):
             return str(instrument.metadata["upstox_instrument_token"])
 
-        exch = "BSE" if instrument.exchange.upper() == "BSE" else "NSE"
+        is_option = instrument.asset_class == AssetClass.OPTION and instrument.exchange in ("NFO", "BFO")
+        exch = "BSE" if instrument.exchange.upper() in ("BSE", "BFO") else "NSE"
         raw_sym = instrument.canonical_symbol.split(":", 1)[-1].upper()
         now = time.time()
         if not self._upstox_token_cache or (now - self._upstox_cache_ts) > 21600:
@@ -225,11 +254,15 @@ class LiveBrokerAdapter(BrokerAdapter):
                     tsym = str(item.get("trading_symbol") or "").upper()
                     ikey = str(item.get("instrument_key") or "")
                     seg = str(item.get("segment") or "").upper()
-                    if tsym and ikey and "EQ" in seg:
+                    if tsym and ikey and ("EQ" in seg or "_FO" in seg):
                         self._upstox_token_cache[(exch, tsym)] = ikey
                 self._upstox_cache_ts = now
 
-        tok = self._upstox_token_cache.get((exch, raw_sym))
+        if is_option:
+            tsym = str((instrument.metadata or {}).get("trading_symbol") or "").upper()
+            tok = self._upstox_token_cache.get((exch, tsym))
+        else:
+            tok = self._upstox_token_cache.get((exch, raw_sym))
         if not tok:
             raise ValueError(f"Could not resolve Upstox instrument_token for {instrument.canonical_symbol}")
         return tok
@@ -251,12 +284,13 @@ class LiveBrokerAdapter(BrokerAdapter):
         async with httpx.AsyncClient(timeout=15.0) as client:
             if prov == "dhan":
                 sec_id, seg = await self._resolve_dhan_security_id(instrument)
+                is_opt = instrument.asset_class == AssetClass.OPTION
                 payload = {
                     "dhanClientId": creds["dhan_client_id"],
                     "correlationId": order.idempotency_key[:32],
                     "transactionType": order.side.value,
                     "exchangeSegment": seg,
-                    "productType": "CNC",
+                    "productType": "MARGIN" if is_opt else "CNC",
                     "orderType": "LIMIT" if order.order_type == OrderType.LIMIT else "MARKET",
                     "validity": "DAY",
                     "securityId": sec_id,

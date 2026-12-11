@@ -13,6 +13,7 @@ import pandas as pd
 import yfinance as yf
 
 from app.adapters.market_data.base import MarketDataAdapter
+from app.domain.market_hours import get_market_session_status
 from app.domain.models import (
     AssetClass,
     DataStatus,
@@ -57,7 +58,13 @@ def _quote_from_meta(meta: dict[str, Any], indicators: dict[str, Any] | None, in
         else datetime.now(timezone.utc)
     )
     age_sec = max(0.0, (datetime.now(timezone.utc) - quote_ts).total_seconds())
-    is_fresh = isinstance(rmt, (int, float)) and age_sec <= 120.0
+    try:
+        sess_open = bool(get_market_session_status(instrument).get("is_open"))
+    except Exception:
+        sess_open = True
+    is_fresh = isinstance(rmt, (int, float)) and (
+        age_sec <= 300.0 if sess_open else age_sec <= 7 * 86400.0
+    )
 
     open_px: float | None = None
     if indicators:
@@ -92,11 +99,34 @@ def _quote_from_meta(meta: dict[str, Any], indicators: dict[str, Any] | None, in
     )
 
 
+def _assess_ohlcv_freshness(
+    bars: list[OHLCVBar], instrument: Instrument, timeframe: str
+) -> tuple[DataStatus, bool, str]:
+    """Determine honest freshness status for real exchange OHLCV bars."""
+    try:
+        sess_open = bool(get_market_session_status(instrument).get("is_open"))
+    except Exception:
+        sess_open = False
+    if sess_open and timeframe in ("1m", "5m", "15m") and bars:
+        age_sec = max(0.0, time.time() - float(bars[-1].time))
+        if age_sec > 900.0:
+            return (
+                DataStatus.DELAYED,
+                True,
+                "Yahoo Finance intraday feed lagging >15m (real exchange bars)",
+            )
+    return (
+        DataStatus.OK,
+        False,
+        "Yahoo Finance public feed (real exchange bars)",
+    )
+
+
 class YahooMarketAdapter(MarketDataAdapter):
     provider_name = "yahoo_finance"
 
     def __init__(self) -> None:
-        self._client = httpx.Client(headers=_YAHOO_HEADERS, timeout=8.0, follow_redirects=True)
+        self._client = httpx.Client(headers=_YAHOO_HEADERS, timeout=5.5, follow_redirects=True)
         self._cooldown_until: float = 0.0
         self._host_idx: int = 0
 
@@ -135,10 +165,10 @@ class YahooMarketAdapter(MarketDataAdapter):
                 error_detail="Yahoo Finance cooldown active after 429 rate limit",
             )
 
-        # 1. Fast single-HTTP call (v8/finance/chart) — zero crumb cookies needed
+        # 1. Fast single-HTTP call (v8/finance/chart 1m) — zero crumb cookies needed
         try:
             url = f"{self._next_host()}/v8/finance/chart/{symbol}"
-            resp = self._client.get(url, params={"range": "1d", "interval": "5m"})
+            resp = self._client.get(url, params={"range": "1d", "interval": "1m"})
             if resp.status_code == 429:
                 self._trigger_cooldown(15.0)
                 return QuoteResponse(
@@ -156,6 +186,15 @@ class YahooMarketAdapter(MarketDataAdapter):
                     q_obj = _quote_from_meta(entry.get("meta") or {}, entry.get("indicators"), instrument)
                     if q_obj is not None:
                         return q_obj
+        except (httpx.TimeoutException, httpx.ConnectError) as exc:
+            return QuoteResponse(
+                canonical_symbol=instrument.canonical_symbol,
+                asset_class=instrument.asset_class,
+                currency=instrument.currency,
+                source=self.provider_name,
+                status=DataStatus.UNAVAILABLE,
+                error_detail=f"Yahoo Finance network timeout: {exc}",
+            )
         except Exception:
             pass
 
@@ -252,6 +291,8 @@ class YahooMarketAdapter(MarketDataAdapter):
                         q_obj = _quote_from_meta(meta, ind, inst)
                         if q_obj is not None:
                             out[inst.canonical_symbol] = q_obj
+            except (httpx.TimeoutException, httpx.ConnectError):
+                break
             except Exception:
                 continue
         return out
@@ -367,15 +408,26 @@ class YahooMarketAdapter(MarketDataAdapter):
                                     )
                                 )
                         if bars:
+                            ohlcv_status, ohlcv_delayed, ohlcv_note = _assess_ohlcv_freshness(
+                                bars, instrument, timeframe
+                            )
                             return MarketSeriesResponse(
                                 canonical_symbol=instrument.canonical_symbol,
                                 timeframe=timeframe,
                                 source=self.provider_name,
-                                status=DataStatus.OK if timeframe in ("1m", "5m", "15m", "1h") else DataStatus.DELAYED,
-                                is_delayed=timeframe not in ("1m", "5m", "15m", "1h"),
-                                delay_note="Yahoo Finance public feed (real exchange bars)",
+                                status=ohlcv_status,
+                                is_delayed=ohlcv_delayed,
+                                delay_note=ohlcv_note,
                                 bars=bars,
                             )
+        except (httpx.TimeoutException, httpx.ConnectError) as exc:
+            return MarketSeriesResponse(
+                canonical_symbol=instrument.canonical_symbol,
+                timeframe=timeframe,
+                source=self.provider_name,
+                status=DataStatus.UNAVAILABLE,
+                error_detail=f"Yahoo OHLCV network timeout: {exc}",
+            )
         except Exception:
             pass
 
@@ -431,13 +483,16 @@ class YahooMarketAdapter(MarketDataAdapter):
                         volume=vol,
                     )
                 )
+            ohlcv_status, ohlcv_delayed, ohlcv_note = _assess_ohlcv_freshness(
+                bars, instrument, timeframe
+            )
             return MarketSeriesResponse(
                 canonical_symbol=instrument.canonical_symbol,
                 timeframe=timeframe,
                 source=self.provider_name,
-                status=DataStatus.DELAYED,
-                is_delayed=True,
-                delay_note="Yahoo Finance public feed (delayed, personal research only)",
+                status=ohlcv_status,
+                is_delayed=ohlcv_delayed,
+                delay_note=ohlcv_note,
                 bars=bars,
             )
         except Exception as exc:

@@ -214,3 +214,93 @@ def test_finnhub_adapter_supports_only_us_and_crypto_when_keyed() -> None:
     ohlcv = asyncio.run(adapter_with_key.fetch_ohlcv(aapl))
     assert ohlcv.status == DataStatus.UNSUPPORTED
 
+
+def test_nse_india_adapter_supports_nse_only_and_never_fabricates() -> None:
+    from app.adapters.market_data.nse_adapter import NseIndiaMarketAdapter
+
+    nse_rel = get_instrument_by_symbol("NSE:RELIANCE")
+    nse_nifty = get_instrument_by_symbol("NSE:NIFTY50")
+    bse_sensex = get_instrument_by_symbol("BSE:SENSEX")
+    us_aapl = get_instrument_by_symbol("NASDAQ:AAPL")
+    assert nse_rel and nse_nifty and bse_sensex and us_aapl
+
+    adapter = NseIndiaMarketAdapter()
+    assert adapter.supports(nse_rel) is True
+    assert adapter.supports(nse_nifty) is True
+    assert adapter.supports(bse_sensex) is False
+    assert adapter.supports(us_aapl) is False
+
+    adapter._trigger_cooldown(30.0)
+    cooled = asyncio.run(adapter.fetch_quote(nse_rel))
+    assert cooled.status == DataStatus.UNAVAILABLE
+    assert cooled.price is None
+
+
+def test_yahoo_session_aware_freshness_and_fast_fail_on_timeout(monkeypatch) -> None:
+    import time as _time
+    import httpx
+    from app.adapters.market_data import yahoo_adapter
+
+    rel = get_instrument_by_symbol("NSE:RELIANCE")
+    assert rel is not None
+
+    now_ts = _time.time()
+
+    # 1. Closed market official close (5 hours old) -> OK, not falsely marked DELAYED
+    monkeypatch.setattr(yahoo_adapter, "get_market_session_status", lambda _inst: {"is_open": False})
+    q_closed = yahoo_adapter._quote_from_meta(
+        {"regularMarketPrice": 1295.5, "previousClose": 1290.0, "regularMarketTime": int(now_ts - 5 * 3600)},
+        None,
+        rel,
+    )
+    assert q_closed is not None
+    assert q_closed.status == DataStatus.OK
+    assert q_closed.is_delayed is False
+
+    # 2. Open market stale quote (20 min old) -> DELAYED; fresh (30s) -> OK
+    monkeypatch.setattr(yahoo_adapter, "get_market_session_status", lambda _inst: {"is_open": True})
+    q_stale = yahoo_adapter._quote_from_meta(
+        {"regularMarketPrice": 1295.5, "previousClose": 1290.0, "regularMarketTime": int(now_ts - 1200)},
+        None,
+        rel,
+    )
+    assert q_stale is not None
+    assert q_stale.status == DataStatus.DELAYED
+    assert q_stale.is_delayed is True
+
+    q_live = yahoo_adapter._quote_from_meta(
+        {"regularMarketPrice": 1295.5, "previousClose": 1290.0, "regularMarketTime": int(now_ts - 30)},
+        None,
+        rel,
+    )
+    assert q_live is not None
+    assert q_live.status == DataStatus.OK
+    assert q_live.is_delayed is False
+
+    # 3. Daily 1d bars are OK (not delayed); stale 1m intraday bar during open session -> DELAYED
+    daily_bars = [OHLCVBar(time=int(now_ts - 86400), open=100, high=102, low=99, close=101, volume=1000)]
+    st_daily, del_daily, _ = yahoo_adapter._assess_ohlcv_freshness(daily_bars, rel, "1d")
+    assert st_daily == DataStatus.OK
+    assert del_daily is False
+
+    stale_1m = [OHLCVBar(time=int(now_ts - 1800), open=100, high=102, low=99, close=101, volume=100)]
+    st_1m, del_1m, _ = yahoo_adapter._assess_ohlcv_freshness(stale_1m, rel, "1m")
+    assert st_1m == DataStatus.DELAYED
+    assert del_1m is True
+
+    # 4. Timeout fast-fail returns UNAVAILABLE with zero fabricated price/bars
+    adapter = yahoo_adapter.YahooMarketAdapter()
+
+    def _raise_timeout(*_args, **_kwargs):
+        raise httpx.ReadTimeout("simulated timeout")
+
+    monkeypatch.setattr(adapter._client, "get", _raise_timeout)
+    q_to = adapter._fetch_quote_sync(rel)
+    assert q_to.status == DataStatus.UNAVAILABLE
+    assert q_to.price is None
+
+    s_to = adapter._fetch_ohlcv_sync(rel, "1d", 50)
+    assert s_to.status == DataStatus.UNAVAILABLE
+    assert s_to.bars == []
+
+

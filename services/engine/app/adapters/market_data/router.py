@@ -8,25 +8,30 @@ from app.adapters.market_data.binance_adapter import BinanceMarketAdapter
 from app.adapters.market_data.finnhub_adapter import FinnhubMarketAdapter
 from app.adapters.market_data.frankfurter_adapter import FrankfurterFXAdapter
 from app.adapters.market_data.fred_adapter import FredBondAdapter
+from app.adapters.market_data.nse_adapter import BrokerLiveQuoteAdapter, NseIndiaMarketAdapter
 from app.adapters.market_data.yahoo_adapter import YahooMarketAdapter
-from app.domain.models import DataStatus, Instrument, MarketSeriesResponse, QuoteResponse
+from app.domain.models import AssetClass, DataStatus, Instrument, MarketSeriesResponse, QuoteResponse
 
 
 class MarketDataRouter:
     """Routes quote & OHLCV requests across configured adapters with TTL caching."""
 
     def __init__(self, adapters: list[MarketDataAdapter] | None = None) -> None:
+        self._broker_live = BrokerLiveQuoteAdapter()
+        self._nse_live = NseIndiaMarketAdapter()
         self._finnhub = FinnhubMarketAdapter()
         self._yahoo = YahooMarketAdapter()
         self._adapters: list[MarketDataAdapter] = adapters or [
             BinanceMarketAdapter(),
             FredBondAdapter(),
             FrankfurterFXAdapter(),
+            self._broker_live,
+            self._nse_live,
             self._finnhub,
             self._yahoo,
         ]
-        self._quote_cache: TTLCache[QuoteResponse] = TTLCache(ttl_seconds=8)
-        self._ohlcv_cache: TTLCache[MarketSeriesResponse] = TTLCache(ttl_seconds=20)
+        self._quote_cache: TTLCache[QuoteResponse] = TTLCache(ttl_seconds=2)
+        self._ohlcv_cache: TTLCache[MarketSeriesResponse] = TTLCache(ttl_seconds=10)
         self._long_history_cache: TTLCache[MarketSeriesResponse] = TTLCache(ttl_seconds=1800)
         self._last_real_quotes: dict[str, tuple[float, QuoteResponse]] = {}
         self._last_real_ohlcv: dict[str, tuple[float, MarketSeriesResponse]] = {}
@@ -36,6 +41,15 @@ class MarketDataRouter:
             cached = self._quote_cache.get(instrument.canonical_symbol)
             if cached is not None:
                 return cached
+
+        if instrument.asset_class == AssetClass.OPTION and instrument.exchange in ("NFO", "BFO"):
+            from app.engines.options import fetch_live_option_contract_quote
+
+            opt_res = await fetch_live_option_contract_quote(instrument)
+            if opt_res.status in (DataStatus.OK, DataStatus.DELAYED) and opt_res.price is not None:
+                self._quote_cache.set(instrument.canonical_symbol, opt_res)
+                self._last_real_quotes[instrument.canonical_symbol] = (time.monotonic(), opt_res)
+            return opt_res
 
         errors: list[str] = []
         rate_limited = False
@@ -78,7 +92,7 @@ class MarketDataRouter:
                 results[inst.canonical_symbol] = cached
                 continue
             first_adapter = next((a for a in self._adapters if a.supports(inst)), None)
-            if first_adapter in (self._yahoo, self._finnhub) and self._yahoo.supports(inst):
+            if first_adapter in (self._yahoo, self._finnhub, self._nse_live) and self._yahoo.supports(inst):
                 uncached_yahoo.append(inst)
             else:
                 uncached_other.append(inst)
@@ -165,13 +179,14 @@ class MarketDataRouter:
         )
 
     async def get_long_ohlcv(
-        self, instrument: Instrument, period: str = "10y", limit: int = 2600
+        self, instrument: Instrument, period: str = "10y", limit: int = 2600, force_refresh: bool = False
     ) -> MarketSeriesResponse:
         """Fetch up to 10 years of daily real OHLCV history for ML training (cached 30 min)."""
         cache_key = f"{instrument.canonical_symbol}:long:{period}"
-        cached = self._long_history_cache.get(cache_key)
-        if cached is not None:
-            return cached
+        if not force_refresh:
+            cached = self._long_history_cache.get(cache_key)
+            if cached is not None:
+                return cached
 
         if self._yahoo.supports(instrument):
             res = await self._yahoo.fetch_long_ohlcv(instrument, period=period, limit=limit)

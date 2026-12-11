@@ -35,6 +35,8 @@ __pycache__/
 *.db
 *.sqlite3
 .paper_state.json
+.cache/
+services/engine/.cache/
 
 # Logs & OS
 *.log

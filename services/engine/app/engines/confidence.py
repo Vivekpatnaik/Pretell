@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import time
 
 from app.adapters.ai.advisory import compute_weighted_verdict
 from app.adapters.market_data.router import market_data_router
 from app.domain.catalog import get_instrument_by_symbol
+from app.domain.market_hours import get_market_session_status
 from app.domain.models import DataStatus, Instrument, OHLCVBar
 from app.engines.backtester import run_backtest
 from app.engines.indicators import compute_indicators
+from app.engines.ml_predictor import train_and_predict_intraday
 
 _MOOD_CACHE: dict[str, tuple[float, dict]] = {}
-_MOOD_TTL_SEC = 120.0
+_MOOD_TTL_SEC = 15.0
 
 _COUNTRY_BENCHMARK: dict[str, str] = {
     "IN": "NSE:NIFTY50",
@@ -24,12 +27,209 @@ _COUNTRY_BENCHMARK: dict[str, str] = {
 }
 
 
-async def get_market_mood(country: str = "IN") -> dict:
-    """Assess overall benchmark index mood (Risk-ON / Neutral / Risk-OFF) for directional context."""
+async def compute_short_term_pulse(
+    instrument: Instrument, force_refresh: bool = False
+) -> dict:
+    """Real-time Short-Term (5m + 15m + 1h) Bullish vs Bearish analysis using live exchange bars."""
+    tf_specs = [
+        ("5m", "5m Scalp", 0.25),
+        ("15m", "15m Intraday", 0.45),
+        ("1h", "1h Short-Term", 0.30),
+    ]
+
+    async def _eval_st_tf(
+        tf: str, label: str, weight: float
+    ) -> tuple[dict | None, str | None, bool, int, list[OHLCVBar] | None]:
+        try:
+            lim = 150 if tf == "15m" else 120
+            series = (
+                await market_data_router.get_ohlcv(instrument, timeframe=tf, limit=lim, force_refresh=True)
+                if force_refresh
+                else await market_data_router.get_ohlcv(instrument, timeframe=tf, limit=lim)
+            )
+            if series.status not in (DataStatus.OK, DataStatus.DELAYED) or len(series.bars) < 20:
+                return None, series.error_detail, False, 0, None
+            ind = compute_indicators(series.bars)
+            if not ind.get("available"):
+                return None, "Insufficient bars for indicators", False, 0, None
+            snap = ind.get("snapshot") or {}
+            v = compute_weighted_verdict(
+                indicators_snapshot=snap,
+                scoreboard=ind.get("scoreboard", []),
+                news_summary={"sentiment_score": 0.0},
+            )
+            last_bar = series.bars[-1]
+            prev_bar = series.bars[-2] if len(series.bars) >= 2 else last_bar
+            bar_chg_pct = (
+                ((last_bar.close - prev_bar.close) / prev_bar.close * 100.0)
+                if prev_bar.close > 0
+                else 0.0
+            )
+            return (
+                {
+                    "timeframe": tf,
+                    "label": label,
+                    "weight": weight,
+                    "stance": v["stance"].value,
+                    "verdict_label": v["verdict_label"],
+                    "score": int(v["confluence_score"]),
+                    "last_close": snap.get("last_close"),
+                    "ema9": snap.get("ema9"),
+                    "ema20": snap.get("ema20"),
+                    "vwap": snap.get("vwap"),
+                    "rsi14": snap.get("rsi14"),
+                    "macd_hist": snap.get("macd_hist"),
+                    "supertrend_dir": snap.get("supertrend_dir"),
+                    "trend_regime": snap.get("trend_regime", "Sideways"),
+                    "bar_change_pct": round(bar_chg_pct, 3),
+                    "bar_time": int(last_bar.time),
+                    "source": series.source,
+                    "is_delayed": series.is_delayed,
+                },
+                None,
+                series.is_delayed,
+                int(last_bar.time),
+                list(series.bars) if tf == "15m" else None,
+            )
+        except Exception as exc:
+            return None, str(exc), False, 0, None
+
+    quote_coro = (
+        market_data_router.get_quote(instrument, force_refresh=True)
+        if force_refresh
+        else market_data_router.get_quote(instrument)
+    )
+    quote, sess_res, *tf_results = await asyncio.gather(
+        quote_coro,
+        asyncio.to_thread(get_market_session_status, instrument),
+        *(_eval_st_tf(tf, lbl, w) for tf, lbl, w in tf_specs),
+    )
+
+    bars_15m = next((r[4] for r in tf_results if r[4] is not None), [])
+
+    rows = [r[0] for r in tf_results if r[0] is not None]
+    errors = [r[1] for r in tf_results if r[1]]
+    if not rows:
+        return {
+            "available": False,
+            "canonical_symbol": instrument.canonical_symbol,
+            "bias": "UNAVAILABLE",
+            "verdict_badge": "SHORT-TERM UNAVAILABLE",
+            "composite_score": 0,
+            "price": quote.price if quote.status in (DataStatus.OK, DataStatus.DELAYED) else None,
+            "change_pct": quote.change_pct if quote.status in (DataStatus.OK, DataStatus.DELAYED) else None,
+            "currency": quote.currency or instrument.currency,
+            "data_source": quote.source,
+            "is_delayed": quote.is_delayed,
+            "market_session": sess_res,
+            "timeframes": [],
+            "reasons": [],
+            "error_detail": "; ".join(errors[:2]) if errors else "Real intraday 5m/15m/1h bars temporarily unavailable",
+            "evaluated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    total_w = sum(float(r["weight"]) for r in rows)
+    weighted_score = sum(float(r["score"]) * float(r["weight"]) for r in rows) / max(total_w, 1e-6)
+    comp_score = int(round(max(-100.0, min(100.0, weighted_score))))
+
+    row_15m = next((r for r in rows if r["timeframe"] == "15m"), rows[0])
+    row_5m = next((r for r in rows if r["timeframe"] == "5m"), None)
+    live_px = (
+        float(quote.price)
+        if quote.status in (DataStatus.OK, DataStatus.DELAYED) and quote.price is not None
+        else float(row_15m["last_close"] or 0.0)
+    )
+    vwap_15m = row_15m.get("vwap")
+    ema9_15m = row_15m.get("ema9")
+    ema20_15m = row_15m.get("ema20")
+    rsi14_15m = row_15m.get("rsi14")
+    st_dir_15m = row_15m.get("supertrend_dir")
+
+    # VWAP + EMA9/EMA20 real price-action adjustment
+    vwap_status = "UNAVAILABLE"
+    if vwap_15m and live_px > 0:
+        if live_px > float(vwap_15m) * 1.0005:
+            vwap_status = "ABOVE VWAP"
+            comp_score = min(100, comp_score + 6)
+        elif live_px < float(vwap_15m) * 0.9995:
+            vwap_status = "BELOW VWAP"
+            comp_score = max(-100, comp_score - 6)
+        else:
+            vwap_status = "NEAR VWAP"
+
+    if comp_score >= 35:
+        bias = "BULLISH"
+        verdict_badge = "STRONG SHORT-TERM BULLISH"
+    elif comp_score >= 12:
+        bias = "BULLISH"
+        verdict_badge = "SHORT-TERM BULLISH"
+    elif comp_score <= -35:
+        bias = "BEARISH"
+        verdict_badge = "STRONG SHORT-TERM BEARISH"
+    elif comp_score <= -12:
+        bias = "BEARISH"
+        verdict_badge = "SHORT-TERM BEARISH"
+    else:
+        bias = "SIDEWAYS"
+        verdict_badge = "SHORT-TERM SIDEWAYS"
+
+    reasons: list[str] = []
+    if vwap_15m and live_px > 0:
+        rel = "upar (Buyers control)" if live_px >= float(vwap_15m) else "niche (Sellers pressure)"
+        reasons.append(f"Live Price ({live_px:.2f}) 15m VWAP ({float(vwap_15m):.2f}) ke {rel}")
+    if ema9_15m and ema20_15m:
+        cross = "Bullish EMA9 > EMA20" if float(ema9_15m) >= float(ema20_15m) else "Bearish EMA9 < EMA20"
+        reasons.append(f"15m Momentum: {cross} ({float(ema9_15m):.2f} vs {float(ema20_15m):.2f})")
+    if rsi14_15m is not None:
+        r_val = float(rsi14_15m)
+        r_tag = "Bullish Zone" if r_val >= 55 else ("Bearish Zone" if r_val <= 45 else "Neutral Zone")
+        reasons.append(f"15m RSI(14): {r_val:.1f} ({r_tag})")
+    if row_5m is not None:
+        reasons.append(f"5m Fast Pulse: {row_5m['verdict_label']} (Score {row_5m['score']:+d})")
+    if st_dir_15m is not None:
+        reasons.append(f"15m Supertrend: {'UPTREND (Green)' if int(st_dir_15m) > 0 else 'DOWNTREND (Red)'}")
+
+    latest_ts = max(int(r["bar_time"]) for r in rows)
+    latest_bar_iso = datetime.fromtimestamp(latest_ts, tz=timezone.utc).isoformat()
+    any_delayed = any(bool(r["is_delayed"]) for r in rows)
+    data_src = quote.source if (quote.status in (DataStatus.OK, DataStatus.DELAYED) and quote.source != "router") else rows[0]["source"]
+    live_prediction = train_and_predict_intraday(bars_15m, live_price=live_px if live_px > 0 else None)
+
+    return {
+        "available": True,
+        "canonical_symbol": instrument.canonical_symbol,
+        "bias": bias,
+        "verdict_badge": verdict_badge,
+        "composite_score": comp_score,
+        "price": round(live_px, 4) if live_px > 0 else None,
+        "change_pct": quote.change_pct if quote.status in (DataStatus.OK, DataStatus.DELAYED) else row_15m.get("bar_change_pct"),
+        "currency": quote.currency or instrument.currency,
+        "vwap_15m": vwap_15m,
+        "vwap_status": vwap_status,
+        "ema9_15m": ema9_15m,
+        "ema20_15m": ema20_15m,
+        "rsi14_15m": rsi14_15m,
+        "supertrend_dir_15m": st_dir_15m,
+        "data_source": data_src,
+        "is_delayed": any_delayed,
+        "latest_bar_iso": latest_bar_iso,
+        "market_session": sess_res,
+        "live_prediction": live_prediction,
+        "timeframes": [
+            {k: v for k, v in r.items() if k not in ("weight", "bar_time", "source", "is_delayed")}
+            for r in rows
+        ],
+        "reasons": reasons,
+        "evaluated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+async def get_market_mood(country: str = "IN", force_refresh: bool = False) -> dict:
+    """Assess overall benchmark index mood (Daily + Live Short-Term 5m/15m/1h Bull vs Bear)."""
     cc = (country or "IN").upper().strip()
     now = time.monotonic()
     cached = _MOOD_CACHE.get(cc)
-    if cached and (now - cached[0]) < _MOOD_TTL_SEC:
+    if not force_refresh and cached and (now - cached[0]) < _MOOD_TTL_SEC:
         return cached[1]
 
     bench_sym = _COUNTRY_BENCHMARK.get(cc, "NYSE:SPY")
@@ -38,9 +238,20 @@ async def get_market_mood(country: str = "IN") -> dict:
         return {"available": False, "mood": "NEUTRAL", "label": "Index Neutral", "symbol": bench_sym}
 
     try:
-        quote, series = await asyncio.gather(
-            market_data_router.get_quote(inst),
-            market_data_router.get_ohlcv(inst, timeframe="1d", limit=80),
+        quote_m = (
+            market_data_router.get_quote(inst, force_refresh=True)
+            if force_refresh
+            else market_data_router.get_quote(inst)
+        )
+        ohlcv_m = (
+            market_data_router.get_ohlcv(inst, timeframe="1d", limit=80, force_refresh=True)
+            if force_refresh
+            else market_data_router.get_ohlcv(inst, timeframe="1d", limit=80)
+        )
+        quote, series, short_term = await asyncio.gather(
+            quote_m,
+            ohlcv_m,
+            compute_short_term_pulse(inst, force_refresh=force_refresh),
         )
         ind = compute_indicators(series.bars) if series.bars and len(series.bars) >= 25 else {}
         snap = ind.get("snapshot") or {}
@@ -63,6 +274,9 @@ async def get_market_mood(country: str = "IN") -> dict:
         elif chg is not None and chg < -0.25:
             score -= 1
 
+        st_bias = short_term.get("bias") if short_term.get("available") else "UNAVAILABLE"
+        st_score = int(short_term.get("composite_score") or 0)
+
         if score >= 2:
             mood = "RISK_ON"
             label = "Market Tailwind (Risk-ON)"
@@ -76,6 +290,9 @@ async def get_market_mood(country: str = "IN") -> dict:
             label = "Market Sideways (Selective)"
             guidance = "Index mixed hai — sirf high-conviction aligned setups mein chhoti quantity lein."
 
+        if st_bias in ("BULLISH", "BEARISH"):
+            guidance = f"Short-Term (5m/15m/1h): {short_term['verdict_badge']} ({st_score:+d}). {guidance}"
+
         payload = {
             "available": True,
             "country": cc,
@@ -87,6 +304,7 @@ async def get_market_mood(country: str = "IN") -> dict:
             "mood": mood,
             "label": label,
             "guidance": guidance,
+            "short_term": short_term,
         }
         _MOOD_CACHE[cc] = (now, payload)
         return payload
@@ -95,8 +313,9 @@ async def get_market_mood(country: str = "IN") -> dict:
 
 
 async def compute_mtf_confluence(instrument: Instrument) -> dict:
-    """Evaluate 15m, 1h, 1d, and 1wk simultaneously for Multi-Timeframe Alignment."""
+    """Evaluate 5m, 15m, 1h, 1d, and 1wk simultaneously for Multi-Timeframe Alignment."""
     tfs = [
+        ("5m", "5m Short-Term"),
         ("15m", "15m Intraday"),
         ("1h", "1h Hourly"),
         ("1d", "1D Daily"),

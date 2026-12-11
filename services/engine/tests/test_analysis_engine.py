@@ -423,7 +423,7 @@ def test_confidence_checklist_mtf_and_portfolio_advisor(monkeypatch) -> None:
     inst = get_instrument_by_symbol("NSE:RELIANCE")
     assert inst is not None
     mtf = asyncio.run(compute_mtf_confluence(inst))
-    assert mtf["total_checked"] == 4
+    assert mtf["total_checked"] == 5
     assert mtf["aligned_direction"] == "BUY"
 
     chk = build_pre_trade_checklist(
@@ -594,5 +594,194 @@ def test_guided_two_agent_advisor_sizes_to_capital_and_filters_beginners(monkeyp
     assert "NSE:MARUTI" in avoid_syms
     assert "NSE:WEAK" in avoid_syms
     assert "100% guaranteed profit" in body["honest_disclaimer"]
+
+
+def test_short_term_live_pulse_bull_bear_and_unavailable(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.adapters.market_data.router import market_data_router
+    from app.domain.models import DataStatus, MarketSeriesResponse, OHLCVBar, QuoteResponse
+    from app.engines.confidence import _MOOD_CACHE
+    from app.main import app
+
+    up_bars = _sample_uptrend_bars(100)
+    down_bars = [
+        OHLCVBar(
+            time=1700000000 + i * 300,
+            open=200.0 - i * 0.8 + (0.4 if i % 4 == 0 else 0.0),
+            high=200.5 - i * 0.8 + (0.6 if i % 4 == 0 else 0.0),
+            low=199.0 - i * 0.8,
+            close=199.4 - i * 0.8 + (0.2 if i % 4 == 0 else 0.0),
+            volume=1500.0 + i * 25.0,
+        )
+        for i in range(100)
+    ]
+
+    mode = {"dir": "bull"}
+
+    async def fake_quote(symbol_inst, **_kwargs):
+        if mode["dir"] == "unavailable":
+            return QuoteResponse(
+                canonical_symbol=symbol_inst.canonical_symbol,
+                asset_class=symbol_inst.asset_class,
+                currency="INR",
+                source="router",
+                status=DataStatus.UNAVAILABLE,
+            )
+        px = up_bars[-1].close if mode["dir"] == "bull" else down_bars[-1].close
+        return QuoteResponse(
+            canonical_symbol=symbol_inst.canonical_symbol,
+            asset_class=symbol_inst.asset_class,
+            currency="INR",
+            source="nse_india_live",
+            status=DataStatus.OK,
+            is_delayed=False,
+            price=px,
+            change_pct=1.4 if mode["dir"] == "bull" else -1.6,
+        )
+
+    async def fake_ohlcv(symbol_inst, timeframe="1d", limit=180, **_kwargs):
+        if mode["dir"] == "unavailable":
+            return MarketSeriesResponse(
+                canonical_symbol=symbol_inst.canonical_symbol,
+                timeframe=timeframe,
+                source="router",
+                status=DataStatus.UNAVAILABLE,
+                bars=[],
+                error_detail="Feed offline",
+            )
+        bars = up_bars if mode["dir"] == "bull" else down_bars
+        return MarketSeriesResponse(
+            canonical_symbol=symbol_inst.canonical_symbol,
+            timeframe=timeframe,
+            source="yahoo_finance",
+            status=DataStatus.OK,
+            is_delayed=False,
+            bars=bars[-min(limit, len(bars)):],
+        )
+
+    monkeypatch.setattr(market_data_router, "get_quote", fake_quote)
+    monkeypatch.setattr(market_data_router, "get_ohlcv", fake_ohlcv)
+    _MOOD_CACHE.clear()
+
+    client = TestClient(app)
+
+    # 1. Bullish short-term on symbol + market mood
+    r_bull = client.get("/v1/analysis/short-term/NSE:RELIANCE", params={"refresh": True})
+    assert r_bull.status_code == 200
+    st_bull = r_bull.json()
+    assert st_bull["available"] is True
+    assert st_bull["bias"] == "BULLISH"
+    assert st_bull["composite_score"] >= 12
+    assert {tf["timeframe"] for tf in st_bull["timeframes"]} == {"5m", "15m", "1h"}
+    assert st_bull["data_source"] == "nse_india_live"
+
+    r_mood = client.get("/v1/analysis/market-mood", params={"country": "IN", "refresh": True})
+    assert r_mood.status_code == 200
+    assert r_mood.json()["short_term"]["bias"] == "BULLISH"
+
+    # 2. Bearish short-term
+    mode["dir"] = "bear"
+    r_bear = client.get("/v1/analysis/short-term/NSE:RELIANCE", params={"refresh": True})
+    assert r_bear.status_code == 200
+    st_bear = r_bear.json()
+    assert st_bear["available"] is True
+    assert st_bear["bias"] == "BEARISH"
+    assert st_bear["composite_score"] <= -12
+
+    # 3. Unavailable bars -> honest UNAVAILABLE, zero fake data
+    mode["dir"] = "unavailable"
+    r_unavail = client.get("/v1/analysis/short-term/NSE:RELIANCE", params={"refresh": True})
+    assert r_unavail.status_code == 200
+    st_u = r_unavail.json()
+    assert st_u["available"] is False
+    assert st_u["bias"] == "UNAVAILABLE"
+    assert st_u["price"] is None
+
+
+def test_live_quote_sync_and_intraday_ml_prediction(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.adapters.market_data.router import market_data_router
+    from app.domain.models import DataStatus, MarketSeriesResponse, QuoteResponse
+    from app.engines.ml_predictor import sync_bars_with_live_quote, train_and_predict_intraday
+    from app.main import app
+
+    base_bars = _sample_uptrend_bars(100)
+    live_q = QuoteResponse(
+        canonical_symbol="NSE:RELIANCE",
+        asset_class=get_instrument_by_symbol("NSE:RELIANCE").asset_class,
+        currency="INR",
+        source="nse_india_live",
+        status=DataStatus.OK,
+        is_delayed=False,
+        price=1342.5,
+        day_high=1346.0,
+        day_low=1315.0,
+    )
+    synced = sync_bars_with_live_quote(base_bars, live_q)
+    assert synced[-1].close == 1342.5
+    assert base_bars[-1].close != 1342.5  # original list not mutated
+
+    intraday_res = train_and_predict_intraday(base_bars, live_price=1342.5)
+    assert intraday_res["available"] is True
+    assert intraday_res["live_spot"] == 1342.5
+    assert "1h" in intraday_res["horizons"]
+    assert intraday_res["predicted_price"] > 0
+
+    insufficient = train_and_predict_intraday(base_bars[:20], live_price=1342.5)
+    assert insufficient["available"] is False
+
+    # End-to-end /v1/analysis/propose anchors live_spot to real live quote & attaches intraday ML
+    async def fake_quote(symbol_inst, **_kwargs):
+        return QuoteResponse(
+            canonical_symbol=symbol_inst.canonical_symbol,
+            asset_class=symbol_inst.asset_class,
+            currency="INR",
+            source="nse_india_live",
+            status=DataStatus.OK,
+            is_delayed=False,
+            price=1342.5,
+        )
+
+    async def fake_ohlcv(symbol_inst, timeframe="1d", limit=180, **_kwargs):
+        return MarketSeriesResponse(
+            canonical_symbol=symbol_inst.canonical_symbol,
+            timeframe=timeframe,
+            source="yahoo_finance",
+            status=DataStatus.OK,
+            is_delayed=False,
+            bars=base_bars[-min(limit, len(base_bars)):],
+        )
+
+    async def fake_long(symbol_inst, period="10y", limit=2600, **_kwargs):
+        return MarketSeriesResponse(
+            canonical_symbol=symbol_inst.canonical_symbol,
+            timeframe="1d",
+            source="yahoo_finance",
+            status=DataStatus.OK,
+            is_delayed=False,
+            bars=base_bars,
+        )
+
+    monkeypatch.setattr(market_data_router, "get_quote", fake_quote)
+    monkeypatch.setattr(market_data_router, "get_ohlcv", fake_ohlcv)
+    monkeypatch.setattr(market_data_router, "get_long_ohlcv", fake_long)
+
+    client = TestClient(app)
+    res = client.post(
+        "/v1/analysis/propose",
+        json={"canonical_symbol": "NSE:RELIANCE", "horizon": "swing", "timeframe": "1d", "refresh": True},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    ml = body["ml_prediction"]
+    assert ml["available"] is True
+    assert ml["live_spot"] == 1342.5
+    assert ml["predicted_target_price"] > 0
+    assert ml["intraday"]["available"] is True
+    assert ml["intraday"]["live_spot"] == 1342.5
+
+
 
 
