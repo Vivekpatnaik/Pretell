@@ -21,6 +21,8 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Maximize2,
+  Minimize2,
   Moon,
   Newspaper,
   Power,
@@ -216,6 +218,7 @@ export function TradingTerminal() {
   const [selectedSymbol, setSelectedSymbol] = useState<string>("NSE:RELIANCE");
   const [selectedInstrumentMeta, setSelectedInstrumentMeta] = useState<Instrument | null>(null);
   const [timeframe, setTimeframe] = useState<string>("1d");
+  const [chartFullscreen, setChartFullscreen] = useState(false);
 
   // Unified Indicators Selection Menu state
   const [indicatorsMenuOpen, setIndicatorsMenuOpen] = useState(false);
@@ -884,6 +887,43 @@ export function TradingTerminal() {
         ]);
         if (q && q.price !== null) {
           setQuote(q);
+          const px = Number(q.price);
+          const barsArr = seriesBarsRef.current;
+          if (barsArr.length > 0 && Number.isFinite(px) && px > 0) {
+            const tfSecMap: Record<string, number> = {
+              "1m": 60,
+              "5m": 300,
+              "15m": 900,
+              "1h": 3600,
+              "4h": 14400,
+              "1d": 86400,
+              "1wk": 604800,
+            };
+            const tfSec = tfSecMap[timeframe] ?? 86400;
+            const nowSec = Math.floor(Date.now() / 1000);
+            const bucketTime = Math.floor(nowSec / tfSec) * tfSec;
+            const last = barsArr[barsArr.length - 1];
+            const isIntraday = timeframe === "5m" || timeframe === "15m" || timeframe === "1h" || timeframe === "4h";
+            if (isIntraday && bucketTime > last.time) {
+              setLiveBar({
+                time: bucketTime,
+                open: px,
+                high: px,
+                low: px,
+                close: px,
+                volume: typeof q.volume === "number" && q.volume > 0 ? q.volume : last.volume,
+              });
+            } else {
+              setLiveBar({
+                time: last.time,
+                open: last.open,
+                high: Math.max(last.high, px),
+                low: Math.min(last.low, px),
+                close: px,
+                volume: typeof q.volume === "number" && q.volume > 0 ? q.volume : last.volume,
+              });
+            }
+          }
         }
         if (sess) {
           setMarketSession(sess);
@@ -926,13 +966,23 @@ export function TradingTerminal() {
       }
     };
 
-    const quoteTimer = setInterval(() => void refreshLiveQuote(), 15000);
-    const barsTimer = setInterval(() => void refreshLiveBarsAndIndicators(), 30000);
+    const isIntradayTf = timeframe === "5m" || timeframe === "15m";
+    const quoteTimer = setInterval(() => void refreshLiveQuote(), isIntradayTf ? 5000 : 10000);
+    const barsTimer = setInterval(() => void refreshLiveBarsAndIndicators(), isIntradayTf ? 15000 : 25000);
     return () => {
       clearInterval(quoteTimer);
       clearInterval(barsTimer);
     };
   }, [selectedSymbol, timeframe, selectedCountry, marketSession?.is_open]);
+
+  useEffect(() => {
+    if (!chartFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setChartFullscreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [chartFullscreen]);
 
   // Evaluate real-time price alerts whenever live quote ticks arrive
   useEffect(() => {
@@ -2639,7 +2689,13 @@ export function TradingTerminal() {
             )}
 
             {/* Main Chart Card with Unified Indicators Selection Menu */}
-            <Card>
+            <Card
+              className={
+                chartFullscreen
+                  ? "fixed inset-0 z-50 m-0 flex flex-col overflow-y-auto rounded-none border-0 bg-[var(--background)] p-3 sm:p-5"
+                  : undefined
+              }
+            >
               <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -2728,7 +2784,8 @@ export function TradingTerminal() {
                   {uiMode === "beginner" ? (
                     <>
                       {[
-                        { id: "15m", label: "Intraday" },
+                        { id: "5m", label: "5m" },
+                        { id: "15m", label: "15m" },
                         { id: "1d", label: "Daily" },
                         { id: "1wk", label: "Weekly" },
                       ].map((tf) => (
@@ -2756,7 +2813,7 @@ export function TradingTerminal() {
                     </>
                   ) : (
                     <>
-                      {["15m", "1h", "4h", "1d", "1wk"].map((tf) => (
+                      {["5m", "15m", "1h", "4h", "1d", "1wk"].map((tf) => (
                         <button
                           key={tf}
                           onClick={() => setTimeframe(tf)}
@@ -3270,6 +3327,8 @@ alertcondition(strongSell and not strongSell[1], title="Strong Sell", message="{
                   activeOscillator={activeOscillator}
                   onToggleOverlay={toggleOverlay}
                   unavailableReason={series?.error_detail}
+                  isFullscreen={chartFullscreen}
+                  onToggleFullscreen={() => setChartFullscreen((f) => !f)}
                 />
 
                 {/* Comprehensive Real Market Stats & Fundamentals Panel */}

@@ -1294,10 +1294,17 @@ function getApiBase(): string {
 
 export function getEngineWsUrl(symbol: string, timeframe = "1d"): string {
   const base = getApiBase();
-  const wsBase =
-    base.startsWith("/") && typeof window !== "undefined"
-      ? `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.hostname}:8000`
-      : base.replace(/^http/i, "ws");
+  let wsBase: string;
+  if (base.startsWith("/") && typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host.endsWith(".vercel.app")) {
+      wsBase = "wss://pretell-engine.onrender.com";
+    } else {
+      wsBase = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${host}:8000`;
+    }
+  } else {
+    wsBase = base.replace(/^http/i, "ws");
+  }
   return `${wsBase}/v1/market/ws/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}`;
 }
 

@@ -12,7 +12,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { HelpCircle, Info, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { HelpCircle, Info, Maximize2, Minimize2, RotateCcw, X, ZoomIn, ZoomOut } from "lucide-react";
 import type {
   IndicatorPoint,
   IndicatorsResponse,
@@ -114,6 +114,8 @@ interface CandlestickChartProps {
   onToggleOverlay?: (id: OverlayId) => void;
   strongOnlySignals?: boolean;
   unavailableReason?: string | null;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 const _OSC_TITLES: Record<OscillatorId, string> = {
@@ -223,9 +225,12 @@ export function CandlestickChart({
   onToggleOverlay,
   strongOnlySignals = false,
   unavailableReason,
+  isFullscreen = false,
+  onToggleFullscreen,
 }: CandlestickChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const oscRef = useRef<HTMLDivElement | null>(null);
+  const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   const mainChartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<MainSeriesApi | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
@@ -309,7 +314,11 @@ export function CandlestickChart({
         touch: true,
       },
       width: el.clientWidth,
-      height: el.clientWidth < 640 ? 310 : 430,
+      height: isFullscreen
+        ? Math.max(440, (typeof window !== "undefined" ? window.innerHeight : 820) - (activeOscillator !== "none" ? 330 : 210))
+        : el.clientWidth < 640
+          ? 310
+          : 430,
       timeScale: {
         borderColor: chartBorder,
         timeVisible: true,
@@ -758,7 +767,7 @@ export function CandlestickChart({
         },
         kineticScroll: { mouse: true, touch: true },
         width: oscRef.current.clientWidth,
-        height: oscRef.current.clientWidth < 640 ? 105 : 130,
+        height: isFullscreen ? 150 : oscRef.current.clientWidth < 640 ? 105 : 130,
         timeScale: { borderColor: chartBorder, timeVisible: true, rightOffset: 7 },
         rightPriceScale: { borderColor: chartBorder },
       });
@@ -957,11 +966,16 @@ export function CandlestickChart({
     const observer = new ResizeObserver(() => {
       if (containerRef.current) {
         const w = containerRef.current.clientWidth;
-        chart.applyOptions({ width: w, height: w < 640 ? 310 : 430 });
+        const h = isFullscreen
+          ? Math.max(440, window.innerHeight - (activeOscillator !== "none" ? 330 : 210))
+          : w < 640
+            ? 310
+            : 430;
+        chart.applyOptions({ width: w, height: h });
       }
       if (oscChart && oscRef.current) {
         const ow = oscRef.current.clientWidth;
-        oscChart.applyOptions({ width: ow, height: ow < 640 ? 105 : 130 });
+        oscChart.applyOptions({ width: ow, height: isFullscreen ? 150 : ow < 640 ? 105 : 130 });
       }
     });
     observer.observe(el);
@@ -996,6 +1010,7 @@ export function CandlestickChart({
     activeOverlays,
     activeOscillator,
     strongOnlySignals,
+    isFullscreen,
     chartType,
     snapshot,
   ]);
@@ -1288,6 +1303,17 @@ export function CandlestickChart({
             <RotateCcw className="h-3 w-3" />
             Fit
           </button>
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              title={isFullscreen ? "Exit Full Screen (Esc)" : "Open Full Screen Chart"}
+              className="flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--muted)]"
+            >
+              {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              {isFullscreen ? "Exit Full" : "Full Screen"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -1383,7 +1409,23 @@ export function CandlestickChart({
       {/* Main Draggable TradingView Chart */}
       <div
         ref={containerRef}
-        className="w-full cursor-grab overflow-hidden rounded-lg border border-[var(--border)] active:cursor-grabbing"
+        onPointerDown={(e) => {
+          pointerDownRef.current = { x: e.clientX, y: e.clientY };
+        }}
+        onClick={(e) => {
+          if (!isFullscreen && onToggleFullscreen && pointerDownRef.current) {
+            const dx = Math.abs(e.clientX - pointerDownRef.current.x);
+            const dy = Math.abs(e.clientY - pointerDownRef.current.y);
+            if (dx < 5 && dy < 5) {
+              onToggleFullscreen();
+            }
+          }
+          pointerDownRef.current = null;
+        }}
+        title={!isFullscreen && onToggleFullscreen ? "Click graph for Full Screen · Drag to pan" : undefined}
+        className={`w-full overflow-hidden rounded-lg border border-[var(--border)] ${
+          !isFullscreen && onToggleFullscreen ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"
+        }`}
       />
 
       {activeOscillator !== "none" && oscillators && (
