@@ -266,12 +266,12 @@ export function CandlestickChart({
     (validBars.length > 0 ? validBars[validBars.length - 1] : null);
 
   const isLight = theme === "light";
-  const chartBg = isLight ? "#ffffff" : "#0c0f17";
-  const chartText = isLight ? "#475569" : "#9ca3af";
-  const chartGrid = isLight ? "#f1f5f9" : "#1c2230";
-  const chartBorder = isLight ? "#e2e8f0" : "#232836";
-  const upColor = isLight ? "#059669" : "#10b981";
-  const downColor = isLight ? "#dc2626" : "#ef4444";
+  const chartBg = isLight ? "#ffffff" : "#141a24";
+  const chartText = isLight ? "#475569" : "#a8b7cc";
+  const chartGrid = isLight ? "#f1f5f9" : "#1f2838";
+  const chartBorder = isLight ? "#e2e8f0" : "#2e3a4f";
+  const upColor = isLight ? "#059669" : "#34d399";
+  const downColor = isLight ? "#dc2626" : "#f87171";
 
   useEffect(() => {
     const el = containerRef.current;
@@ -295,8 +295,8 @@ export function CandlestickChart({
       },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { labelBackgroundColor: isLight ? "#0f172a" : "#334155" },
-        horzLine: { labelBackgroundColor: isLight ? "#0f172a" : "#334155" },
+        vertLine: { labelBackgroundColor: isLight ? "#0f172a" : "#263246" },
+        horzLine: { labelBackgroundColor: isLight ? "#0f172a" : "#263246" },
       },
       handleScroll: {
         mouseWheel: true,

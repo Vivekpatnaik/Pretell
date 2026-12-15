@@ -189,7 +189,7 @@ const SCANNER_SORT_OPTIONS = [
 type WorkspaceTab = "ai" | "guided" | "scanner" | "quant_lab" | "indicators" | "backtest" | "portfolio" | "audit";
 
 export function TradingTerminal() {
-  const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [theme, setTheme] = useState<"light" | "dark">("dark");
   const [countries, setCountries] = useState<CountryOption[]>([]);
   const [selectedCountry, setSelectedCountry] = useState<string>("IN");
   const [countryDropdownOpen, setCountryDropdownOpen] = useState(false);
@@ -330,21 +330,37 @@ export function TradingTerminal() {
   const [legalModalOpen, setLegalModalOpen] = useState(false);
 
   useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("pretell_theme");
+      if (saved === "light" || saved === "dark") {
+        setTheme(saved);
+      }
+    } catch {
+      // ignore storage error
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("pretell_theme", theme);
+    } catch {
+      // ignore storage error
+    }
     const root = document.documentElement;
     if (theme === "dark") {
       root.classList.add("dark");
       root.classList.remove("light");
       root.style.colorScheme = "dark";
-      root.style.setProperty("--background", "#090b10");
-      root.style.setProperty("--foreground", "#f4f4f5");
-      root.style.setProperty("--card", "#11141d");
-      root.style.setProperty("--card-foreground", "#f4f4f5");
-      root.style.setProperty("--surface-alt", "#0c0f17");
-      root.style.setProperty("--border", "#232836");
-      root.style.setProperty("--muted", "#1b202d");
-      root.style.setProperty("--muted-foreground", "#9ca3af");
-      document.body.style.backgroundColor = "#090b10";
-      document.body.style.color = "#f4f4f5";
+      root.style.setProperty("--background", "#11161f");
+      root.style.setProperty("--foreground", "#e6edf5");
+      root.style.setProperty("--card", "#1a212e");
+      root.style.setProperty("--card-foreground", "#e6edf5");
+      root.style.setProperty("--surface-alt", "#161c27");
+      root.style.setProperty("--border", "#2e3a4f");
+      root.style.setProperty("--muted", "#222b3b");
+      root.style.setProperty("--muted-foreground", "#9fb0c7");
+      document.body.style.backgroundColor = "#11161f";
+      document.body.style.color = "#e6edf5";
     } else {
       root.classList.remove("dark");
       root.classList.add("light");

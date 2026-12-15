@@ -20,17 +20,42 @@ html.light {
 
 html.dark {
   color-scheme: dark;
-  --background: #090b10;
-  --foreground: #f4f4f5;
-  --card: #11141d;
-  --card-foreground: #f4f4f5;
-  --surface-alt: #0c0f17;
-  --border: #232836;
-  --muted: #1b202d;
-  --muted-foreground: #9ca3af;
-  --accent: #10b981;
-  --danger: #ef4444;
-  --warning: #f59e0b;
+  --background: #11161f;
+  --foreground: #e6edf5;
+  --card: #1a212e;
+  --card-foreground: #e6edf5;
+  --surface-alt: #161c27;
+  --border: #2e3a4f;
+  --muted: #222b3b;
+  --muted-foreground: #9fb0c7;
+  --accent: #34d399;
+  --danger: #f87171;
+  --warning: #fbbf24;
+  scrollbar-color: #36455e #11161f;
+}
+
+html.dark input,
+html.dark select,
+html.dark textarea {
+  color-scheme: dark;
+}
+
+html.dark ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+html.dark ::-webkit-scrollbar-track {
+  background: #11161f;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #2e3a4f;
+  border-radius: 9999px;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #41526e;
 }
 
 html,
