@@ -6,6 +6,7 @@ import {
   CrosshairMode,
   createChart,
   LineStyle,
+  TickMarkType,
   type IChartApi,
   type ISeriesApi,
   type SeriesMarker,
@@ -205,6 +206,56 @@ function toHeikinAshi(bars: OHLCVBar[]): OHLCVBar[] {
   return out;
 }
 
+const _IST_CROSSHAIR_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+  year: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+const _IST_TIME_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+const _IST_DAY_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+});
+const _IST_MONTH_FMT = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  month: "short",
+  year: "2-digit",
+});
+
+function _timeToDate(time: Time): Date | null {
+  if (typeof time === "number") return new Date(time * 1000);
+  if (typeof time === "string") return new Date(time);
+  if (time && typeof time === "object" && "year" in time) {
+    return new Date(Date.UTC(time.year, time.month - 1, time.day));
+  }
+  return null;
+}
+
+function formatChartTimeIST(time: Time): string {
+  const d = _timeToDate(time);
+  if (!d || Number.isNaN(d.getTime())) return "";
+  return `${_IST_CROSSHAIR_FMT.format(d)} IST`;
+}
+
+function formatTickMarkIST(time: Time, tickMarkType: TickMarkType): string {
+  const d = _timeToDate(time);
+  if (!d || Number.isNaN(d.getTime())) return "";
+  if (tickMarkType === TickMarkType.Year) return String(d.getUTCFullYear());
+  if (tickMarkType === TickMarkType.Month) return _IST_MONTH_FMT.format(d);
+  if (tickMarkType === TickMarkType.DayOfMonth) return _IST_DAY_FMT.format(d);
+  return _IST_TIME_FMT.format(d);
+}
+
 export function CandlestickChart({
   bars,
   liveBar,
@@ -319,12 +370,16 @@ export function CandlestickChart({
         : el.clientWidth < 640
           ? 310
           : 430,
+      localization: {
+        timeFormatter: formatChartTimeIST,
+      },
       timeScale: {
         borderColor: chartBorder,
         timeVisible: true,
         rightOffset: 7,
         barSpacing: 9,
         minBarSpacing: 3,
+        tickMarkFormatter: formatTickMarkIST,
       },
       rightPriceScale: {
         borderColor: chartBorder,
@@ -768,7 +823,15 @@ export function CandlestickChart({
         kineticScroll: { mouse: true, touch: true },
         width: oscRef.current.clientWidth,
         height: isFullscreen ? 150 : oscRef.current.clientWidth < 640 ? 105 : 130,
-        timeScale: { borderColor: chartBorder, timeVisible: true, rightOffset: 7 },
+        localization: {
+          timeFormatter: formatChartTimeIST,
+        },
+        timeScale: {
+          borderColor: chartBorder,
+          timeVisible: true,
+          rightOffset: 7,
+          tickMarkFormatter: formatTickMarkIST,
+        },
         rightPriceScale: { borderColor: chartBorder },
       });
 
