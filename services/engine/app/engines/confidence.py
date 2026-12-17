@@ -17,6 +17,9 @@ from app.engines.ml_predictor import train_and_predict_intraday
 
 _MOOD_CACHE: dict[str, tuple[float, dict]] = {}
 _MOOD_TTL_SEC = 15.0
+_ST_PULSE_CACHE: dict[str, tuple[float, dict]] = {}
+_MTF_CACHE: dict[str, tuple[float, dict]] = {}
+_PULSE_TTL_SEC = 20.0
 
 _COUNTRY_BENCHMARK: dict[str, str] = {
     "IN": "NSE:NIFTY50",
@@ -31,6 +34,13 @@ async def compute_short_term_pulse(
     instrument: Instrument, force_refresh: bool = False
 ) -> dict:
     """Real-time Short-Term (5m + 15m + 1h) Bullish vs Bearish analysis using live exchange bars."""
+    cache_key = instrument.canonical_symbol.upper()
+    now_mono = time.monotonic()
+    if not force_refresh:
+        cached = _ST_PULSE_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) < _PULSE_TTL_SEC:
+            return cached[1]
+
     tf_specs = [
         ("5m", "5m Scalp", 0.25),
         ("15m", "15m Intraday", 0.45),
@@ -41,7 +51,7 @@ async def compute_short_term_pulse(
         tf: str, label: str, weight: float
     ) -> tuple[dict | None, str | None, bool, int, list[OHLCVBar] | None]:
         try:
-            lim = 150 if tf == "15m" else 120
+            lim = 180
             series = (
                 await market_data_router.get_ohlcv(instrument, timeframe=tf, limit=lim, force_refresh=True)
                 if force_refresh
@@ -49,7 +59,7 @@ async def compute_short_term_pulse(
             )
             if series.status not in (DataStatus.OK, DataStatus.DELAYED) or len(series.bars) < 20:
                 return None, series.error_detail, False, 0, None
-            ind = compute_indicators(series.bars)
+            ind = await asyncio.to_thread(compute_indicators, series.bars)
             if not ind.get("available"):
                 return None, "Insufficient bars for indicators", False, 0, None
             snap = ind.get("snapshot") or {}
@@ -193,9 +203,11 @@ async def compute_short_term_pulse(
     latest_bar_iso = datetime.fromtimestamp(latest_ts, tz=timezone.utc).isoformat()
     any_delayed = any(bool(r["is_delayed"]) for r in rows)
     data_src = quote.source if (quote.status in (DataStatus.OK, DataStatus.DELAYED) and quote.source != "router") else rows[0]["source"]
-    live_prediction = train_and_predict_intraday(bars_15m, live_price=live_px if live_px > 0 else None)
+    live_prediction = await asyncio.to_thread(
+        train_and_predict_intraday, bars_15m, live_price=live_px if live_px > 0 else None
+    )
 
-    return {
+    out_pulse = {
         "available": True,
         "canonical_symbol": instrument.canonical_symbol,
         "bias": bias,
@@ -222,6 +234,8 @@ async def compute_short_term_pulse(
         "reasons": reasons,
         "evaluated_at": datetime.now(timezone.utc).isoformat(),
     }
+    _ST_PULSE_CACHE[cache_key] = (time.monotonic(), out_pulse)
+    return out_pulse
 
 
 async def get_market_mood(country: str = "IN", force_refresh: bool = False) -> dict:
@@ -314,6 +328,12 @@ async def get_market_mood(country: str = "IN", force_refresh: bool = False) -> d
 
 async def compute_mtf_confluence(instrument: Instrument) -> dict:
     """Evaluate 5m, 15m, 1h, 1d, and 1wk simultaneously for Multi-Timeframe Alignment."""
+    cache_key = instrument.canonical_symbol.upper()
+    now_mono = time.monotonic()
+    cached = _MTF_CACHE.get(cache_key)
+    if cached and (now_mono - cached[0]) < _PULSE_TTL_SEC:
+        return cached[1]
+
     tfs = [
         ("5m", "5m Short-Term"),
         ("15m", "15m Intraday"),
@@ -324,10 +344,10 @@ async def compute_mtf_confluence(instrument: Instrument) -> dict:
 
     async def eval_tf(tf: str, label: str) -> dict | None:
         try:
-            series = await market_data_router.get_ohlcv(instrument, timeframe=tf, limit=140)
+            series = await market_data_router.get_ohlcv(instrument, timeframe=tf, limit=180)
             if series.status not in (DataStatus.OK, DataStatus.DELAYED) or len(series.bars) < 25:
                 return None
-            ind = compute_indicators(series.bars)
+            ind = await asyncio.to_thread(compute_indicators, series.bars)
             if not ind.get("available"):
                 return None
             v = compute_weighted_verdict(
@@ -371,7 +391,7 @@ async def compute_mtf_confluence(instrument: Instrument) -> dict:
         summary = f"Mixed Timeframes ({buy_cnt} Buy / {sell_cnt} Sell of {total})"
         aligned_dir = "HOLD"
 
-    return {
+    mtf_out = {
         "timeframes": rows,
         "buy_count": buy_cnt,
         "sell_count": sell_cnt,
@@ -379,6 +399,9 @@ async def compute_mtf_confluence(instrument: Instrument) -> dict:
         "aligned_direction": aligned_dir,
         "alignment_summary": summary,
     }
+    if total > 0:
+        _MTF_CACHE[cache_key] = (time.monotonic(), mtf_out)
+    return mtf_out
 
 
 def build_pre_trade_checklist(
@@ -586,9 +609,10 @@ def compute_historical_signal_proof(bars: list[OHLCVBar]) -> dict:
     if not bars or len(bars) < 45:
         return {"available": False, "reason": "Need at least 45 bars for historical proof"}
 
+    proof_bars = bars[-500:] if len(bars) > 500 else bars
     best: dict | None = None
     for strat in ("ema_crossover", "rsi_mean_reversion", "bollinger_breakout"):
-        res = run_backtest(bars=bars, strategy_name=strat, initial_capital=100_000.0)
+        res = run_backtest(bars=proof_bars, strategy_name=strat, initial_capital=100_000.0)
         if not res.get("available"):
             continue
         m = res["metrics"]

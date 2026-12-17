@@ -113,6 +113,8 @@ class GuidedAdvisorRequest(BaseModel):
 
 _INDICATOR_CACHE: dict[tuple, tuple[float, dict]] = {}
 _INDICATOR_TTL_SECONDS = 15.0
+_PROPOSE_CACHE: dict[tuple, tuple[float, dict]] = {}
+_PROPOSE_TTL_SECONDS = 20.0
 
 
 @router.get("/indicators/{canonical_symbol}")
@@ -300,6 +302,20 @@ async def propose_trade(req: ProposeRequest) -> dict:
     if instrument is None:
         raise HTTPException(status_code=404, detail=f"Unknown instrument: {req.canonical_symbol}")
 
+    prop_key = (
+        uid,
+        instrument.canonical_symbol,
+        req.horizon,
+        req.timeframe,
+        req.sizing_mode,
+        req.regime_gate,
+    )
+    now_mono = time.monotonic()
+    if not req.refresh:
+        cached_prop = _PROPOSE_CACHE.get(prop_key)
+        if cached_prop and (now_mono - cached_prop[0]) < _PROPOSE_TTL_SECONDS:
+            return cached_prop[1]
+
     series, live_quote, long_series = await asyncio.gather(
         market_data_router.get_ohlcv(
             instrument, timeframe=req.timeframe, limit=180, force_refresh=req.refresh
@@ -320,11 +336,17 @@ async def propose_trade(req: ProposeRequest) -> dict:
     ml_bars = sync_bars_with_live_quote(raw_ml_bars, live_quote)
     country_code = str((instrument.metadata or {}).get("country") or "IN")
 
+    async def _safe_news() -> dict:
+        try:
+            return await asyncio.wait_for(fetch_instrument_news(instrument, limit=6), timeout=4.0)
+        except Exception:
+            return {"articles": [], "sentiment_score": 0.0, "sentiment_label": "Neutral"}
+
     ind, ml_pred, fund, news_data, fx_snapshot, mtf_conf, m_mood, short_term_pulse, hist_proof = await asyncio.gather(
         asyncio.to_thread(compute_indicators, live_bars, regime_gate=req.regime_gate),
         asyncio.to_thread(train_and_predict_10y, ml_bars, req.horizon),
         get_fundamentals(instrument),
-        fetch_instrument_news(instrument, limit=6),
+        _safe_news(),
         get_live_fx_rates(),
         compute_mtf_confluence(instrument),
         get_market_mood(country_code, force_refresh=req.refresh),
@@ -391,7 +413,7 @@ async def propose_trade(req: ProposeRequest) -> dict:
         },
     )
 
-    return {
+    propose_res = {
         "proposal": proposal.model_dump(),
         "verdict": {
             "label": verdict.get("verdict_label"),
@@ -418,6 +440,8 @@ async def propose_trade(req: ProposeRequest) -> dict:
         "analyzed_at": verified_now_utc()[0].isoformat(),
         "market_session": get_market_session_status(instrument),
     }
+    _PROPOSE_CACHE[prop_key] = (time.monotonic(), propose_res)
+    return propose_res
 
 
 @router.post("/guided-advisor")
