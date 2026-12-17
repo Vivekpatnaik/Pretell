@@ -1,5 +1,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
+import { getSupabaseEnv } from "@/lib/supabase/env";
+import { createClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -25,6 +27,22 @@ async function proxy(request: NextRequest, context: Context) {
     headers.delete("host");
     headers.delete("connection");
     headers.delete("content-length");
+
+    // Verify Supabase session (when configured) and attach server-side ENGINE_API_KEY
+    const serverKey = (process.env.ENGINE_API_KEY || "").trim();
+    if (serverKey && !headers.has("x-pretell-key") && !headers.has("authorization")) {
+      if (getSupabaseEnv()) {
+        const supabase = await createClient();
+        const { data } = await supabase.auth.getClaims();
+        if (!data?.claims) {
+          return NextResponse.json(
+            { detail: "Unauthorized: please sign in to access trading endpoints." },
+            { status: 401 }
+          );
+        }
+      }
+      headers.set("x-pretell-key", serverKey);
+    }
 
     const body =
       request.method === "GET" || request.method === "HEAD"
