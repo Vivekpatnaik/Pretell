@@ -166,9 +166,11 @@ def _fetch_fundamentals_sync(instrument: Instrument) -> dict:
         except Exception:
             pass
 
-    # Only attempt Yahoo .info when not in 401/Invalid-Crumb cooldown
+    # Only attempt Yahoo .info locally (cloud datacenter IPs always get 401 Unauthorized) and when not in cooldown
+    is_prod = get_settings().engine_env.lower() == "production"
     needs_yahoo_info = (
-        time.monotonic() >= _YAHOO_INFO_COOLDOWN_UNTIL
+        not is_prod
+        and time.monotonic() >= _YAHOO_INFO_COOLDOWN_UNTIL
         and not (metrics.get("market_cap") and metrics.get("pe_trailing") and metrics.get("fifty_two_week_high"))
     )
     if needs_yahoo_info:

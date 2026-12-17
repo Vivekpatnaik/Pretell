@@ -12,6 +12,7 @@ import time
 import httpx
 import yfinance as yf
 
+from app.core.config import get_settings
 from app.domain.models import AssetClass, DataStatus, Instrument, QuoteResponse
 
 SUPPORTED_COUNTRIES: list[dict[str, str]] = [
@@ -1384,7 +1385,11 @@ def _fetch_country_directory_sync(
 
     region = _COUNTRY_TO_YF_REGION.get(code)
     global _SCREENER_COOLDOWN_UNTIL
-    if region and now >= _SCREENER_COOLDOWN_UNTIL:
+    skip_screener = (
+        get_settings().engine_env.lower() == "production"
+        and code in ("IN", "US", "ALL")
+    )
+    if region and not skip_screener and now >= _SCREENER_COOLDOWN_UNTIL:
         regions_list = [region] if isinstance(region, str) else list(region)
         clauses = [yf.EquityQuery("is-in", ["region", *regions_list])]
         if exch_filter == "NSE":

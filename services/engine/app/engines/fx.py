@@ -54,11 +54,19 @@ def get_currency_meta(code: str | None) -> dict:
 
 def _fetch_yahoo_pair_sync(ticker: str, invert: bool) -> float | None:
     try:
-        fast = getattr(yf.Ticker(ticker), "fast_info", None)
-        px = fast.get("lastPrice") or fast.get("last_price") if fast else None
-        if px and float(px) > 0:
-            val = float(px)
-            return round((1.0 / val) if invert else val, 6)
+        resp = httpx.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
+            params={"range": "1d", "interval": "5m"},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            timeout=4.0,
+        )
+        if resp.status_code == 200:
+            res_list = (resp.json().get("chart") or {}).get("result") or []
+            if res_list:
+                px = (res_list[0].get("meta") or {}).get("regularMarketPrice")
+                if px and float(px) > 0:
+                    val = float(px)
+                    return round((1.0 / val) if invert else val, 6)
     except Exception:
         pass
     return None
