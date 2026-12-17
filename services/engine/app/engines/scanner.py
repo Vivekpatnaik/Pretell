@@ -19,6 +19,7 @@ from app.engines.fx import (
 )
 from app.engines.indicators import compute_indicators
 from app.engines.ml_predictor import train_and_predict_10y
+from app.engines.profit_edge import build_trailing_exit_plan, evaluate_a_plus_setup
 
 ScanStrategy = Literal[
     "all",
@@ -418,7 +419,35 @@ def evaluate_instrument_strategies(
                 }
             )
 
-    return [_enrich_fx(o) for o in opportunities]
+    def _enrich_edge(o: dict) -> dict:
+        enriched = _enrich_fx(o)
+        snap = i_snap if o.get("strategy") == "intraday_breakout" and i_snap else d_snap
+        grade_info = evaluate_a_plus_setup(
+            stance=str(o.get("action") or "HOLD"),
+            entry_price=o.get("entry_price"),
+            stop_loss=o.get("stop_loss"),
+            take_profit=o.get("target_price"),
+            indicators_snapshot=snap,
+        )
+        trail_info = build_trailing_exit_plan(
+            stance=str(o.get("action") or "HOLD"),
+            entry_price=o.get("entry_price"),
+            stop_loss=o.get("stop_loss"),
+            take_profit=o.get("target_price"),
+            indicators_snapshot=snap,
+        )
+        enriched["setup_grade"] = grade_info["grade"]
+        enriched["is_a_plus"] = grade_info["is_a_plus"]
+        enriched["hist_win_rate_pct"] = snap.get("hist_win_rate_pct")
+        enriched["hist_profit_factor"] = snap.get("hist_profit_factor")
+        enriched["squeeze_state"] = snap.get("squeeze_state")
+        enriched["ut_bot_flip"] = snap.get("ut_bot_flip")
+        if trail_info.get("available"):
+            enriched["tp1_price"] = trail_info["tp1_price"]
+            enriched["trailing_stop_price"] = trail_info["trailing_stop_price"]
+        return enriched
+
+    return [_enrich_edge(o) for o in opportunities]
 
 
 async def scan_market_opportunities(
@@ -504,7 +533,15 @@ async def scan_market_opportunities(
 
     nested = await asyncio.gather(*(analyze_one(inst) for inst in candidates))
     all_opps: list[dict] = [opp for sub in nested for opp in sub]
-    all_opps.sort(key=lambda x: (x["score"], x["risk_reward"]), reverse=True)
+    all_opps.sort(
+        key=lambda x: (
+            1 if x.get("is_a_plus") else 0,
+            x["score"],
+            x.get("hist_profit_factor") or 0.0,
+            x["risk_reward"],
+        ),
+        reverse=True,
+    )
 
     payload = {
         "country": cc,

@@ -557,6 +557,39 @@ export interface TradeProposalResponse {
     bearish_count: number;
     neutral_count: number;
   };
+  a_plus_setup?: {
+    grade: "A+" | "A" | "B" | "AVOID" | "WAIT";
+    is_a_plus: boolean;
+    score_pct: number;
+    passed_count: number;
+    total_checks: number;
+    rr_ratio: number;
+    summary: string;
+    checks: Array<{ label: string; passed: boolean; detail: string }>;
+  };
+  trailing_exit_plan?: {
+    available: boolean;
+    stance?: string;
+    entry?: number;
+    initial_sl?: number;
+    tp1_price?: number;
+    tp1_qty_pct?: number;
+    breakeven_sl_after_tp1?: number;
+    tp2_price?: number;
+    tp2_qty_pct?: number;
+    trailing_stop_price?: number;
+    trailing_indicator?: string;
+    risk_per_unit?: number;
+    rr_tp2?: number;
+  };
+  session_edge?: {
+    window: string;
+    label: string;
+    quality: string;
+    guidance: string;
+    is_open: boolean;
+    clock_source?: string;
+  };
   ml_prediction?: {
     available: boolean;
     reason?: string;
@@ -1162,6 +1195,40 @@ export interface ScannerOpportunity {
   account_currency?: string;
   fx_rate_to_account?: number | null;
   entry_price_account?: number | null;
+  setup_grade?: string;
+  is_a_plus?: boolean;
+  hist_win_rate_pct?: number | null;
+  hist_profit_factor?: number | null;
+  squeeze_state?: string | null;
+  ut_bot_flip?: string | null;
+  tp1_price?: number | null;
+  trailing_stop_price?: number | null;
+}
+
+export interface JournalAnalyticsResponse {
+  has_trades: boolean;
+  currency: string;
+  total_orders: number;
+  closed_trades: number;
+  win_count: number;
+  loss_count: number;
+  win_rate_pct: number | null;
+  profit_factor: number | null;
+  expectancy: number | null;
+  realized_pnl: number;
+  today_realized_pnl: number;
+  consecutive_losses: number;
+  best_symbol: { symbol: string; pnl: number } | null;
+  worst_symbol: { symbol: string; pnl: number } | null;
+  tilt_guard: { status: "CLEAR" | "CAUTION" | "STOP_TRADING"; message: string };
+  recent_trades: Array<{
+    symbol: string;
+    qty: number;
+    entry_price: number;
+    exit_price: number;
+    pnl: number;
+    closed_at: string;
+  }>;
 }
 
 export interface MarketScanResponse {
@@ -1716,6 +1783,8 @@ export const engineApi = {
     }),
 
   listOrders: () => apiFetch<OrderRecord[]>("/v1/trading/orders"),
+
+  getJournalAnalytics: () => apiFetch<JournalAnalyticsResponse>("/v1/trading/journal-analytics"),
 
   getPortfolio: () => apiFetch<PortfolioResponse>("/v1/trading/portfolio"),
 

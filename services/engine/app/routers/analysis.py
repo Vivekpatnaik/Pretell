@@ -44,6 +44,11 @@ from app.engines.india_fno_master import (
 )
 from app.engines.ml_predictor import sync_bars_with_live_quote, train_and_predict_10y
 from app.engines.news import fetch_instrument_news
+from app.engines.profit_edge import (
+    build_trailing_exit_plan,
+    evaluate_a_plus_setup,
+    evaluate_session_edge,
+)
 from app.engines.options import (
     _FNO_UNDERLYINGS,
     compute_black_scholes_analysis,
@@ -413,6 +418,26 @@ async def propose_trade(req: ProposeRequest) -> dict:
         },
     )
 
+    snap_dict = ind.get("snapshot", {})
+    entry_ref = proposal.suggested_limit_price or snap_dict.get("last_close")
+    a_plus_setup = evaluate_a_plus_setup(
+        stance=proposal.stance.value,
+        entry_price=entry_ref,
+        stop_loss=proposal.stop_loss,
+        take_profit=proposal.take_profit,
+        indicators_snapshot=snap_dict,
+        mtf_confluence=mtf_conf,
+        historical_proof=hist_proof,
+    )
+    trailing_exit_plan = build_trailing_exit_plan(
+        stance=proposal.stance.value,
+        entry_price=entry_ref,
+        stop_loss=proposal.stop_loss,
+        take_profit=proposal.take_profit,
+        indicators_snapshot=snap_dict,
+    )
+    session_edge = evaluate_session_edge(instrument)
+
     propose_res = {
         "proposal": proposal.model_dump(),
         "verdict": {
@@ -422,6 +447,9 @@ async def propose_trade(req: ProposeRequest) -> dict:
             "bearish_count": verdict.get("bearish_count"),
             "neutral_count": verdict.get("neutral_count"),
         },
+        "a_plus_setup": a_plus_setup,
+        "trailing_exit_plan": trailing_exit_plan,
+        "session_edge": session_edge,
         "ml_prediction": ml_pred,
         "action_plan": verdict.get("action_plan"),
         "mtf_confluence": mtf_conf,

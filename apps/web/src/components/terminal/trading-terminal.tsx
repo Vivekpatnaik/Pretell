@@ -70,6 +70,7 @@ import {
   type IndicatorsResponse,
   type TwapOrderResponse,
   type Instrument,
+  type JournalAnalyticsResponse,
   type MarketMoodInfo,
   type MarketScanResponse,
   type MarketSeriesResponse,
@@ -273,6 +274,7 @@ export function TradingTerminal() {
   const [indicators, setIndicators] = useState<IndicatorsResponse | null>(null);
   const [controls, setControls] = useState<TradingControls | null>(null);
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null);
+  const [journalAnalytics, setJournalAnalytics] = useState<JournalAnalyticsResponse | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
 
@@ -481,13 +483,14 @@ export function TradingTerminal() {
 
   const refreshAccountState = useCallback(async () => {
     try {
-      const [ctrl, port, ords, logs, adv, bStatus] = await Promise.all([
+      const [ctrl, port, ords, logs, adv, bStatus, jAnalytics] = await Promise.all([
         engineApi.getControls(),
         engineApi.getPortfolio(),
         engineApi.listOrders(),
         engineApi.getAuditLogs(),
         engineApi.getPortfolioAdvisor().catch(() => null),
         engineApi.getBrokerStatus().catch(() => null),
+        engineApi.getJournalAnalytics().catch(() => null),
       ]);
       setControls(ctrl);
       setPortfolio(port);
@@ -495,6 +498,7 @@ export function TradingTerminal() {
       setAuditLogs(logs);
       if (adv?.positions) setPortfolioAdvice(adv.positions);
       setBrokerStatus(bStatus);
+      if (jAnalytics) setJournalAnalytics(jAnalytics);
       if (
         !bStatus?.live_trading_enabled ||
         !bStatus?.connected ||
@@ -2777,6 +2781,113 @@ export function TradingTerminal() {
                       )}
                     </div>
                   </div>
+
+                  {/* Profit Edge: A+ Setup Grade + 2-Stage Trailing Exit Plan + Session Edge Window */}
+                  {(proposal.a_plus_setup || proposal.trailing_exit_plan?.available || proposal.session_edge) && (
+                    <div className="mt-3 grid grid-cols-1 gap-2 border-t border-[var(--border)] pt-3 text-xs lg:grid-cols-3">
+                      {proposal.a_plus_setup && (
+                        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-semibold uppercase text-[var(--muted-foreground)]">
+                              A+ Setup Filter
+                            </span>
+                            <Badge
+                              variant={
+                                proposal.a_plus_setup.grade === "A+"
+                                  ? "default"
+                                  : proposal.a_plus_setup.grade === "A"
+                                    ? "neutral"
+                                    : proposal.a_plus_setup.grade === "B" || proposal.a_plus_setup.grade === "WAIT"
+                                      ? "warning"
+                                      : "danger"
+                              }
+                            >
+                              {proposal.a_plus_setup.grade} · {proposal.a_plus_setup.passed_count}/{proposal.a_plus_setup.total_checks}
+                            </Badge>
+                          </div>
+                          <p className="mt-1 text-[11px] text-[var(--foreground)]">
+                            {proposal.a_plus_setup.summary}
+                          </p>
+                          {proposal.a_plus_setup.checks.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1">
+                              {proposal.a_plus_setup.checks.map((c) => (
+                                <span
+                                  key={c.label}
+                                  title={c.detail}
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                    c.passed
+                                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                      : "bg-red-500/10 text-red-600 dark:text-red-400"
+                                  }`}
+                                >
+                                  {c.passed ? "✓" : "✕"} {c.label.split(" ")[0]}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {proposal.trailing_exit_plan?.available && (
+                        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-semibold uppercase text-[var(--muted-foreground)]">
+                              2-Stage Trailing Exit
+                            </span>
+                            <span className="font-mono text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                              TP2 {proposal.trailing_exit_plan.rr_tp2}R
+                            </span>
+                          </div>
+                          <div className="mt-1 space-y-0.5 font-mono text-[11px]">
+                            <div>
+                              TP1 (50% Book):{" "}
+                              <strong className="text-emerald-600 dark:text-emerald-400">
+                                {formatMoney(proposal.trailing_exit_plan.tp1_price, activeCurrency)}
+                              </strong>{" "}
+                              → SL to Breakeven
+                            </div>
+                            <div>
+                              TP2 (50% Run):{" "}
+                              <strong className="text-emerald-600 dark:text-emerald-400">
+                                {formatMoney(proposal.trailing_exit_plan.tp2_price, activeCurrency)}
+                              </strong>
+                            </div>
+                            <div className="text-[10px] text-[var(--muted-foreground)]">
+                              Trail ({proposal.trailing_exit_plan.trailing_indicator}):{" "}
+                              <strong>{formatMoney(proposal.trailing_exit_plan.trailing_stop_price, activeCurrency)}</strong>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {proposal.session_edge && (
+                        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-semibold uppercase text-[var(--muted-foreground)]">
+                              Session Timing Edge
+                            </span>
+                            <Badge
+                              variant={
+                                proposal.session_edge.quality === "HIGH"
+                                  ? "default"
+                                  : proposal.session_edge.quality === "LOW" || proposal.session_edge.quality === "CAUTION"
+                                    ? "warning"
+                                    : "neutral"
+                              }
+                            >
+                              {proposal.session_edge.quality}
+                            </Badge>
+                          </div>
+                          <div className="mt-1 text-[11px] font-semibold text-[var(--foreground)]">
+                            {proposal.session_edge.label}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                            {proposal.session_edge.guidance}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             )}
@@ -4386,6 +4497,11 @@ alertcondition(strongSell and not strongSell[1], title="Strong Sell", message="{
                                     <Badge variant={opp.action === "BUY" ? "default" : "danger"}>
                                       {opp.action}
                                     </Badge>
+                                    {opp.setup_grade && (
+                                      <Badge variant={opp.is_a_plus ? "default" : "neutral"}>
+                                        {opp.setup_grade}
+                                      </Badge>
+                                    )}
                                     <Badge variant="neutral">{opp.strategy_label}</Badge>
                                   </div>
                                   <div className="truncate text-[11px] text-[var(--muted-foreground)]">
@@ -5108,6 +5224,49 @@ alertcondition(strongSell and not strongSell[1], title="Strong Sell", message="{
                     )}
 
                     <div>
+                      {journalAnalytics && (
+                        <div className="mb-3 rounded-lg border border-[var(--border)] bg-[var(--surface-alt)] p-3 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold">Personal Edge Journal &amp; Tilt Guard</span>
+                            <Badge
+                              variant={
+                                journalAnalytics.tilt_guard.status === "CLEAR"
+                                  ? "default"
+                                  : journalAnalytics.tilt_guard.status === "CAUTION"
+                                    ? "warning"
+                                    : "danger"
+                              }
+                            >
+                              {journalAnalytics.tilt_guard.status}
+                            </Badge>
+                          </div>
+                          <p className="mt-1 text-[11px] text-[var(--muted-foreground)]">
+                            {journalAnalytics.tilt_guard.message}
+                          </p>
+                          {journalAnalytics.has_trades && (
+                            <div className="mt-2 grid grid-cols-2 gap-2 font-mono text-[11px] sm:grid-cols-4">
+                              <div>
+                                <div className="text-[10px] text-[var(--muted-foreground)]">Win Rate</div>
+                                <strong>{journalAnalytics.win_rate_pct}% ({journalAnalytics.win_count}W/{journalAnalytics.loss_count}L)</strong>
+                              </div>
+                              <div>
+                                <div className="text-[10px] text-[var(--muted-foreground)]">Profit Factor</div>
+                                <strong>{journalAnalytics.profit_factor}</strong>
+                              </div>
+                              <div>
+                                <div className="text-[10px] text-[var(--muted-foreground)]">Expectancy</div>
+                                <strong>{formatMoney(journalAnalytics.expectancy, journalAnalytics.currency)}</strong>
+                              </div>
+                              <div>
+                                <div className="text-[10px] text-[var(--muted-foreground)]">Today Realized</div>
+                                <strong className={journalAnalytics.today_realized_pnl >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}>
+                                  {formatMoney(journalAnalytics.today_realized_pnl, journalAnalytics.currency)}
+                                </strong>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <div className="mb-1.5 font-semibold">Open Paper Positions</div>
                       {portfolio && portfolio.positions.length > 0 ? (
                         <div className="space-y-1.5">

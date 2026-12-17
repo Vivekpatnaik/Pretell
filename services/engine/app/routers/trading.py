@@ -17,6 +17,7 @@ from app.domain.catalog import get_instrument_by_symbol
 from app.domain.models import AssetClass, DataStatus, ExecutionMode, OrderRequest, OrderSide, OrderType
 from app.engines.india_fno_master import ensure_fno_master_loaded
 from app.engines.options import fetch_live_option_contract_quote
+from app.engines.profit_edge import compute_trade_journal_analytics
 from app.engines.twap import build_twap_schedule
 
 router = APIRouter(prefix="/v1/trading", tags=["trading"])
@@ -347,6 +348,16 @@ def cancel_order(order_id: str, user_id: str = Query(default="local-paper-user")
 def list_orders(user_id: str = Query(default="local-paper-user")) -> list[dict]:
     uid = sanitize_user_id(user_id)
     return trading_state.list_orders(uid)
+
+
+@router.get("/journal-analytics")
+def get_journal_analytics(user_id: str = Query(default="local-paper-user")) -> dict:
+    """Real win-rate, profit factor, expectancy & tilt guard from actual filled paper orders."""
+    uid = sanitize_user_id(user_id)
+    acct = trading_state.paper_broker.get_account(uid)
+    orders = trading_state.list_orders(uid)
+    controls = trading_state.get_controls(uid)
+    return compute_trade_journal_analytics(orders, acct, controls)
 
 
 @router.get("/portfolio")
