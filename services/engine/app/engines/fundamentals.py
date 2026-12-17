@@ -15,6 +15,10 @@ from app.domain.models import AssetClass, DataStatus, Instrument
 
 _FUND_CACHE: dict[str, tuple[float, dict]] = {}
 _FUND_TTL_SEC = 900.0
+_YAHOO_INFO_COOLDOWN_UNTIL: float = 0.0
+_CHART_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+}
 
 
 def _fetch_finnhub_metrics_sync(finnhub_sym: str, token: str) -> dict:
@@ -114,27 +118,61 @@ def _fetch_fundamentals_sync(instrument: Instrument) -> dict:
             metrics.update({k: v for k, v in fh_metrics.items() if v is not None})
             source_used = "finnhub"
 
-    ticker = yf.Ticker(yahoo_sym)
+    global _YAHOO_INFO_COOLDOWN_UNTIL
 
-    # Fast-info & full Yahoo info fallback when not already filled by Finnhub
-    needs_yahoo_info = not (metrics.get("market_cap") and metrics.get("pe_trailing") and metrics.get("fifty_two_week_high"))
-    if needs_yahoo_info:
+    # Fast crumb-free Yahoo v8/chart 1Y stats (52W High/Low, Avg Vol, 30D Volatility) — ~150ms, never hits 401 Invalid Crumb
+    if not metrics.get("fifty_two_week_high") or not metrics.get("fifty_two_week_low") or not metrics.get("volatility_30d_pct"):
         try:
-            fi = getattr(ticker, "fast_info", None)
-            if fi is not None:
-                if not metrics.get("market_cap") and fi.get("marketCap"):
-                    metrics["market_cap"] = float(fi["marketCap"])
-                if not metrics.get("fifty_two_week_high") and fi.get("yearHigh"):
-                    metrics["fifty_two_week_high"] = float(fi["yearHigh"])
-                if not metrics.get("fifty_two_week_low") and fi.get("yearLow"):
-                    metrics["fifty_two_week_low"] = float(fi["yearLow"])
-                if fi.get("fiftyDayAverage"):
-                    metrics["fifty_day_avg"] = round(float(fi["fiftyDayAverage"]), 2)
-                if fi.get("twoHundredDayAverage"):
-                    metrics["two_hundred_day_avg"] = round(float(fi["twoHundredDayAverage"]), 2)
+            chart_resp = httpx.get(
+                f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_sym}",
+                params={"range": "1y", "interval": "1d"},
+                headers=_CHART_HEADERS,
+                timeout=4.0,
+            )
+            if chart_resp.status_code == 200:
+                res_list = (chart_resp.json().get("chart") or {}).get("result") or []
+                if res_list:
+                    r0 = res_list[0]
+                    meta = r0.get("meta") or {}
+                    if meta.get("fiftyTwoWeekHigh"):
+                        metrics.setdefault("fifty_two_week_high", round(float(meta["fiftyTwoWeekHigh"]), 2))
+                    if meta.get("fiftyTwoWeekLow"):
+                        metrics.setdefault("fifty_two_week_low", round(float(meta["fiftyTwoWeekLow"]), 2))
+                    q_ind = ((r0.get("indicators") or {}).get("quote") or [{}])[0]
+                    highs = [float(x) for x in (q_ind.get("high") or []) if x is not None]
+                    lows = [float(x) for x in (q_ind.get("low") or []) if x is not None]
+                    closes = [float(x) for x in (q_ind.get("close") or []) if x is not None]
+                    vols = [float(x) for x in (q_ind.get("volume") or []) if x is not None]
+                    if highs:
+                        metrics.setdefault("fifty_two_week_high", round(max(highs), 2))
+                    if lows:
+                        metrics.setdefault("fifty_two_week_low", round(min(lows), 2))
+                    if len(vols) >= 5:
+                        metrics.setdefault("avg_volume_20d", int(sum(vols[-20:]) / min(20, len(vols))))
+                    if len(closes) >= 35:
+                        metrics.setdefault("fifty_day_avg", round(sum(closes[-50:]) / min(50, len(closes)), 2))
+                    if len(closes) >= 200:
+                        metrics.setdefault("two_hundred_day_avg", round(sum(closes[-200:]) / 200.0, 2))
+                    if len(closes) >= 6:
+                        rets = [
+                            (closes[i] - closes[i - 1]) / closes[i - 1]
+                            for i in range(max(1, len(closes) - 30), len(closes))
+                            if closes[i - 1] > 0
+                        ]
+                        if len(rets) >= 5:
+                            mean_r = sum(rets) / len(rets)
+                            var_r = sum((r - mean_r) ** 2 for r in rets) / len(rets)
+                            metrics.setdefault("volatility_30d_pct", round(math.sqrt(var_r) * math.sqrt(252.0) * 100.0, 2))
         except Exception:
             pass
 
+    # Only attempt Yahoo .info when not in 401/Invalid-Crumb cooldown
+    needs_yahoo_info = (
+        time.monotonic() >= _YAHOO_INFO_COOLDOWN_UNTIL
+        and not (metrics.get("market_cap") and metrics.get("pe_trailing") and metrics.get("fifty_two_week_high"))
+    )
+    if needs_yahoo_info:
+        ticker = yf.Ticker(yahoo_sym)
         try:
             info = ticker.info or {}
             if info:
@@ -164,24 +202,12 @@ def _fetch_fundamentals_sync(instrument: Instrument) -> dict:
                         metrics[k] = v
                 if source_used == "finnhub":
                     source_used = "finnhub+yahoo"
-        except Exception:
-            pass
-
-    # Real 1Y OHLCV stats guarantee (52W High/Low, 20D Avg Vol, Annualized Volatility %) even when .info throttles
-    if not metrics.get("fifty_two_week_high") or not metrics.get("fifty_two_week_low") or not metrics.get("volatility_30d_pct"):
-        try:
-            hist = ticker.history(period="1y", interval="1d")
-            if hist is not None and not hist.empty:
-                metrics.setdefault("fifty_two_week_high", round(float(hist["High"].max()), 2))
-                metrics.setdefault("fifty_two_week_low", round(float(hist["Low"].min()), 2))
-                if "Volume" in hist.columns and len(hist) >= 5:
-                    metrics.setdefault("avg_volume_20d", int(float(hist["Volume"].tail(20).mean())))
-                rets = hist["Close"].pct_change().dropna().tail(30)
-                if len(rets) >= 5:
-                    vol_ann = float(rets.std(ddof=0) * math.sqrt(252.0) * 100.0)
-                    metrics.setdefault("volatility_30d_pct", round(vol_ann, 2))
-        except Exception:
-            pass
+            else:
+                _YAHOO_INFO_COOLDOWN_UNTIL = time.monotonic() + 300.0
+        except Exception as exc:
+            msg = str(exc)
+            if "401" in msg or "Crumb" in msg or "Unauthorized" in msg or "429" in msg:
+                _YAHOO_INFO_COOLDOWN_UNTIL = time.monotonic() + 300.0
 
     if not metrics:
         return {
