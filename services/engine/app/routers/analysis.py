@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime, timezone
+import time
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -110,6 +111,10 @@ class GuidedAdvisorRequest(BaseModel):
     user_id: str = "local-paper-user"
 
 
+_INDICATOR_CACHE: dict[tuple, tuple[float, dict]] = {}
+_INDICATOR_TTL_SECONDS = 15.0
+
+
 @router.get("/indicators/{canonical_symbol}")
 async def get_indicators(
     canonical_symbol: str,
@@ -126,6 +131,24 @@ async def get_indicators(
     instrument = get_instrument_by_symbol(canonical_symbol)
     if instrument is None:
         raise HTTPException(status_code=404, detail=f"Unknown instrument: {canonical_symbol}")
+
+    cache_key = (
+        instrument.canonical_symbol,
+        timeframe,
+        limit,
+        c4_ema_len,
+        c4_st_period,
+        c4_st_mult,
+        c4_rsi_buy,
+        c4_rsi_sell,
+        regime_gate,
+    )
+    now = time.monotonic()
+    if not refresh:
+        cached = _INDICATOR_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _INDICATOR_TTL_SECONDS:
+            return cached[1]
+
     series = await market_data_router.get_ohlcv(
         instrument, timeframe=timeframe, limit=limit, force_refresh=refresh
     )
@@ -138,7 +161,8 @@ async def get_indicators(
             "snapshot": {},
             "overlays": {},
         }
-    calc = compute_indicators(
+    calc = await asyncio.to_thread(
+        compute_indicators,
         series.bars,
         c4_ema_len=c4_ema_len,
         c4_st_period=c4_st_period,
@@ -147,13 +171,15 @@ async def get_indicators(
         c4_rsi_sell=c4_rsi_sell,
         regime_gate=regime_gate,
     )
-    return {
+    payload = {
         "canonical_symbol": instrument.canonical_symbol,
         "timeframe": timeframe,
         "source": series.source,
         "is_delayed": series.is_delayed,
         **calc,
     }
+    _INDICATOR_CACHE[cache_key] = (time.monotonic(), payload)
+    return payload
 
 
 @router.get("/fundamentals/{canonical_symbol}")
@@ -290,26 +316,24 @@ async def propose_trade(req: ProposeRequest) -> dict:
         )
 
     live_bars = sync_bars_with_live_quote(series.bars, live_quote)
-    ind = compute_indicators(live_bars, regime_gate=req.regime_gate)
     raw_ml_bars = long_series.bars if len(long_series.bars) >= 60 else live_bars
     ml_bars = sync_bars_with_live_quote(raw_ml_bars, live_quote)
-    ml_pred = train_and_predict_10y(ml_bars, req.horizon)
-
     country_code = str((instrument.metadata or {}).get("country") or "IN")
 
-    fund, news_data, fx_snapshot, mtf_conf, m_mood, short_term_pulse = await asyncio.gather(
+    ind, ml_pred, fund, news_data, fx_snapshot, mtf_conf, m_mood, short_term_pulse, hist_proof = await asyncio.gather(
+        asyncio.to_thread(compute_indicators, live_bars, regime_gate=req.regime_gate),
+        asyncio.to_thread(train_and_predict_10y, ml_bars, req.horizon),
         get_fundamentals(instrument),
         fetch_instrument_news(instrument, limit=6),
         get_live_fx_rates(),
         compute_mtf_confluence(instrument),
         get_market_mood(country_code, force_refresh=req.refresh),
         compute_short_term_pulse(instrument, force_refresh=req.refresh),
+        asyncio.to_thread(compute_historical_signal_proof, ml_bars),
     )
 
     if isinstance(ml_pred, dict) and isinstance(short_term_pulse, dict):
         ml_pred["intraday"] = short_term_pulse.get("live_prediction")
-
-    hist_proof = compute_historical_signal_proof(ml_bars)
 
     controls = trading_state.get_controls(uid)
     acct = trading_state.paper_broker.get_account(uid)

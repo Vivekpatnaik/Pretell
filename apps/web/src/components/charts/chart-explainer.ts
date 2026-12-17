@@ -207,6 +207,11 @@ export const OVERLAY_GUIDES: Record<
     summary: "Pichhle 20 bars ka Highest High aur Lowest Low breakout band.",
     howToRead: "Upper band todna = 20-day breakout Buy. Lower band todna = breakdown warning.",
   },
+  ut_bot: {
+    title: "UT Bot ATR Trailing Stop (10, 1.5x)",
+    summary: "TradingView ka popular real-time ATR trailing flip indicator jo fake noise filter karke exact trend flip batata hai.",
+    howToRead: "Price line ke upar flip = Buy signal & trailing stop; price line ke neeche flip = Sell/Exit.",
+  },
   fib: {
     title: "Fibonacci Retracement (38.2% / 50% / 61.8%)",
     summary: "Natural pullback zones jahan se aksar market wapas bounce karta hai.",
@@ -392,6 +397,11 @@ export const OSCILLATOR_GUIDES: Record<
     title: "Standard Deviation (20)",
     summary: "Price ka apne 20-bar average se actual dispersion measure.",
     howToRead: "Rising StdDev = Volatility aur trend speed badh rahi hai.",
+  },
+  squeeze_mom: {
+    title: "Squeeze Momentum (LazyBear)",
+    summary: "TradingView ka #1 predictive breakout indicator: Bollinger vs Keltner compression aur momentum direction combine karta hai.",
+    howToRead: "Zero ke upar rising histogram = bullish breakout expansion; zero ke neeche falling = bearish breakdown.",
   },
 };
 

@@ -115,6 +115,7 @@ const OVERLAY_OPTIONS: Array<{ id: OverlayId; label: string; hint: string }> = [
   { id: "alligator", label: "Williams Alligator (13/8/5)", hint: "Jaw, Teeth & Lips breakout wake-up" },
   { id: "envelope", label: "MA Envelope (20 ±2.5%)", hint: "Percentage support/resistance band" },
   { id: "supertrend", label: "Supertrend (10,3)", hint: "ATR trailing trend stop" },
+  { id: "ut_bot", label: "UT Bot ATR Stop (10, 1.5x)", hint: "TradingView real-time ATR flip signal" },
   { id: "psar", label: "Parabolic SAR", hint: "Stop-and-reverse reversal dots" },
   { id: "vwap", label: "VWAP", hint: "Volume-weighted fair price" },
   { id: "bb", label: "Bollinger Bands (20,2)", hint: "Volatility upper/lower bands" },
@@ -131,6 +132,7 @@ const OVERLAY_OPTIONS: Array<{ id: OverlayId; label: string; hint: string }> = [
 
 const OSCILLATOR_OPTIONS: Array<{ id: OscillatorId; label: string }> = [
   { id: "rsi14", label: "RSI (14) — Overbought / Oversold" },
+  { id: "squeeze_mom", label: "Squeeze Momentum (LazyBear) — Breakout Predictor" },
   { id: "stoch_rsi", label: "Stoch RSI (14,14,3) — Precision Entry" },
   { id: "macd", label: "MACD (12, 26, 9) — Trend Momentum" },
   { id: "stoch", label: "Stochastic (14, 3) — %K / %D" },
@@ -537,7 +539,11 @@ export function TradingTerminal() {
       setEngineError(null);
       setLiveBar(null);
       try {
-        const [q, s, ind, sess, stPulse] = await Promise.all([
+        // Fast-paint phase: render Quote + Chart + Indicators immediately without waiting for AI/News
+        const sessPromise = engineApi.getMarketSession(symbol).catch(() => null);
+        const stPromise = engineApi.getShortTermAnalysis(symbol, forceRefresh).catch(() => null);
+
+        const [q, s, ind] = await Promise.all([
           engineApi.getQuote(symbol, forceRefresh),
           engineApi.getOhlcv(symbol, tf, 180, forceRefresh),
           engineApi.getIndicators(
@@ -549,13 +555,15 @@ export function TradingTerminal() {
             },
             forceRefresh
           ),
-          engineApi.getMarketSession(symbol).catch(() => null),
-          engineApi.getShortTermAnalysis(symbol, forceRefresh).catch(() => null),
         ]);
         setQuote(q);
         setSeries(s);
         seriesBarsRef.current = s.bars || [];
         setIndicators(ind);
+        setLoadingMarket(false);
+        if (q.price !== null) setLimitPrice(String(q.price));
+
+        const [sess, stPulse] = await Promise.all([sessPromise, stPromise]);
         if (stPulse) setShortTermPulse(stPulse);
         setLoadingShortTerm(false);
         if (sess) {
@@ -566,7 +574,6 @@ export function TradingTerminal() {
             if (sess.clock_source) setClockSource(sess.clock_source);
           }
         }
-        if (q.price !== null) setLimitPrice(String(q.price));
 
         // Automatically compute real-time AI BUY / SELL / HOLD verdict when bars exist
         if (s.bars && s.bars.length >= 15) {
@@ -652,7 +659,7 @@ export function TradingTerminal() {
 
     const fetchDir = async (attempt = 0) => {
       try {
-        const dir = await engineApi.getCountryDirectory(selectedCountry, 0, 250);
+        const dir = await engineApi.getCountryDirectory(selectedCountry, 0, 100);
         if (cancelled) return;
         setInstruments(dir.instruments);
         setDirectoryTotal(dir.total);

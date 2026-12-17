@@ -427,6 +427,7 @@ export interface IndicatorsResponse {
     ichimoku_senkou_b?: IndicatorPoint[];
     donchian_high?: IndicatorPoint[];
     donchian_low?: IndicatorPoint[];
+    ut_bot?: IndicatorPoint[];
   };
   oscillators?: {
     rsi14?: IndicatorPoint[];
@@ -473,6 +474,7 @@ export interface IndicatorsResponse {
     bear_power?: IndicatorPoint[];
     hv20?: IndicatorPoint[];
     stddev20?: IndicatorPoint[];
+    squeeze_mom?: IndicatorPoint[];
   };
   signals?: SignalMarker[];
   strong_signals?: SignalMarker[];
@@ -1308,26 +1310,46 @@ export function getEngineWsUrl(symbol: string, timeframe = "1d"): string {
   return `${wsBase}/v1/market/ws/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}`;
 }
 
+const _inflightGet = new Map<string, Promise<unknown>>();
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${getApiBase()}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const body = await res.json();
-      detail = body.detail || detail;
-    } catch {
-      // ignore json parse error
+  const method = (init?.method || "GET").toUpperCase();
+  const url = `${getApiBase()}${path}`;
+  if (method === "GET" && !path.includes("refresh=true")) {
+    const existing = _inflightGet.get(url);
+    if (existing) {
+      return (await existing) as T;
     }
-    throw new Error(detail);
   }
-  return (await res.json()) as T;
+
+  const exec = (async () => {
+    const res = await fetch(url, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers || {}),
+      },
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        detail = body.detail || detail;
+      } catch {
+        // ignore json parse error
+      }
+      throw new Error(detail);
+    }
+    return (await res.json()) as T;
+  })();
+
+  if (method === "GET" && !path.includes("refresh=true")) {
+    _inflightGet.set(url, exec);
+    exec.finally(() => _inflightGet.delete(url)).catch(() => {});
+  }
+
+  return await exec;
 }
 
 export const engineApi = {

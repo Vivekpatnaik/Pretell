@@ -209,6 +209,49 @@ def compute_weighted_verdict(
         elif chop14 <= 38.2:
             reasons.append(f"Choppiness Index ({chop14:.1f} <= 38.2) confirms clean directional trend environment.")
 
+    # 7. TradingView Real-Time Predictive Edge (Squeeze Momentum + UT Bot + SMC BOS + Volume Profile POC)
+    sqz_state = indicators_snapshot.get("squeeze_state")
+    ut_dir = indicators_snapshot.get("ut_bot_dir")
+    ut_flip = indicators_snapshot.get("ut_bot_flip")
+    smc_bias = indicators_snapshot.get("smc_bias")
+    vp_poc = indicators_snapshot.get("vp_poc")
+
+    if sqz_state == "FIRED_LONG":
+        points += 10
+        reasons.append("Squeeze Momentum fired BULLISH breakout out of low-volatility compression.")
+    elif sqz_state == "FIRED_SHORT":
+        points -= 10
+        reasons.append("Squeeze Momentum fired BEARISH breakdown out of compression.")
+    elif sqz_state == "BULLISH_EXPANSION":
+        points += 5
+    elif sqz_state == "BEARISH_EXPANSION":
+        points -= 5
+
+    if ut_flip == "BUY_FLIP":
+        points += 8
+        reasons.append("UT Bot ATR trailing stop triggered a fresh real-time BUY flip.")
+    elif ut_flip == "SELL_FLIP":
+        points -= 8
+        reasons.append("UT Bot ATR trailing stop triggered a fresh real-time SELL flip.")
+    elif ut_dir == 1:
+        points += 4
+    elif ut_dir == -1:
+        points -= 4
+
+    if smc_bias in ("BULLISH_BOS", "BULLISH_CHOCH"):
+        points += 6
+        reasons.append(f"Smart Money structure confirmed {smc_bias.replace('_', ' ')}.")
+    elif smc_bias in ("BEARISH_BOS", "BEARISH_CHOCH"):
+        points -= 6
+        reasons.append(f"Smart Money structure confirmed {smc_bias.replace('_', ' ')}.")
+
+    if vp_poc and last_close:
+        if last_close > vp_poc and (vol_ratio or 1.0) >= 1.1:
+            points += 4
+            reasons.append(f"Price holding above Volume Profile POC ({vp_poc:.2f}) with institutional volume.")
+        elif last_close < vp_poc and (vol_ratio or 1.0) >= 1.1:
+            points -= 4
+
     if chandelier_long and last_close:
         reasons.append(f"Chandelier Trailing Stop (22, 3xATR): {chandelier_long:.2f} (protects locked-in upside).")
 

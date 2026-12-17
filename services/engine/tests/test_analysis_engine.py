@@ -80,6 +80,11 @@ def test_compute_indicators_returns_expected_keys() -> None:
         "bull_power",
         "hv20",
         "stddev20",
+        "squeeze_momentum",
+        "squeeze_state",
+        "ut_bot_stop",
+        "smc_bias",
+        "vp_poc",
     ):
         assert snap[key] is not None
     assert snap["ema20"] > snap["ema50"]
@@ -90,10 +95,12 @@ def test_compute_indicators_returns_expected_keys() -> None:
     assert "zscore20" in res["oscillators"]
     assert "kst_line" in res["oscillators"]
     assert "chaikin_osc" in res["oscillators"]
+    assert "squeeze_mom" in res["oscillators"]
     assert "linreg_mid" in res["overlays"]
     assert "alligator_jaw" in res["overlays"]
     assert "ichimoku_senkou_a" in res["overlays"]
-    assert len(res["scoreboard"]) == 46
+    assert "ut_bot" in res["overlays"]
+    assert len(res["scoreboard"]) == 50
     assert "confluence_4in1" in res
     assert "rsi" in res["interpretations"]
     assert isinstance(res["signals"], list)

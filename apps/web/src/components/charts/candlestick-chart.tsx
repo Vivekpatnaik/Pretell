@@ -55,6 +55,7 @@ export type OverlayId =
   | "keltner"
   | "ichimoku"
   | "donchian"
+  | "ut_bot"
   | "fib"
   | "levels"
   | "signals";
@@ -93,6 +94,7 @@ export type OscillatorId =
   | "elder_ray"
   | "hv20"
   | "stddev20"
+  | "squeeze_mom"
   | "none";
 
 interface CandlestickChartProps {
@@ -153,6 +155,7 @@ const _OSC_TITLES: Record<OscillatorId, string> = {
   elder_ray: "Elder-Ray Index · Green = Bull Power · Red = Bear Power",
   hv20: "Historical Volatility (20) · Annualized Realized Swing %",
   stddev20: "Standard Deviation (20) · Statistical Price Dispersion",
+  squeeze_mom: "Squeeze Momentum (LazyBear) · Zero-Cross & Expansion Predicts Breakouts",
   none: "",
 };
 
@@ -175,6 +178,7 @@ const _OVERLAY_BADGES: Array<{ id: OverlayId; label: string; color: string }> = 
   { id: "linreg", label: "LinReg 50", color: "#0284c7" },
   { id: "chandelier", label: "Chandelier Exit", color: "#dc2626" },
   { id: "supertrend", label: "Supertrend", color: "#e11d48" },
+  { id: "ut_bot", label: "UT Bot", color: "#06b6d4" },
   { id: "psar", label: "Parabolic SAR", color: "#f59e0b" },
   { id: "vwap", label: "VWAP", color: "#0d9488" },
   { id: "bb", label: "Bollinger", color: "#7c3aed" },
@@ -766,6 +770,9 @@ export function CandlestickChart({
       addLine(overlays?.donchian_high, "#14b8a6", "Donchian Hi", LineStyle.Dotted, 1);
       addLine(overlays?.donchian_low, "#f43f5e", "Donchian Lo", LineStyle.Dotted, 1);
     }
+    if (hasOverlay("ut_bot")) {
+      addLine(overlays?.ut_bot, "#06b6d4", "UT Bot (1.5x)", LineStyle.Solid, 2);
+    }
 
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || typeof param.time !== "number") {
@@ -994,6 +1001,9 @@ export function CandlestickChart({
         addOscLine(oscillators.hv20, "#d97706", "HV(20)%");
       } else if (activeOscillator === "stddev20") {
         addOscLine(oscillators.stddev20, "#6366f1", "StdDev(20)");
+      } else if (activeOscillator === "squeeze_mom") {
+        const s = addOscLine(oscillators.squeeze_mom, "#06b6d4", "Squeeze Mom");
+        s?.createPriceLine({ price: 0, color: "#64748b", lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: "0" });
       }
 
       oscChart.subscribeClick(() => {

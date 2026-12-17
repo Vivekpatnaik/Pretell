@@ -1041,6 +1041,7 @@ _NSE_MASTER_CACHE: tuple[float, list[Instrument]] | None = None
 _BSE_MASTER_CACHE: tuple[float, list[Instrument]] | None = None
 _SEC_MASTER_CACHE: tuple[float, list[Instrument]] | None = None
 _COINGECKO_CACHE: tuple[float, list[Instrument]] | None = None
+_SCREENER_COOLDOWN_UNTIL: float = 0.0
 
 
 def _fetch_spark_initial_quotes(instruments: list[Instrument]) -> list[dict]:
@@ -1382,7 +1383,8 @@ def _fetch_country_directory_sync(
                 return payload
 
     region = _COUNTRY_TO_YF_REGION.get(code)
-    if region:
+    global _SCREENER_COOLDOWN_UNTIL
+    if region and now >= _SCREENER_COOLDOWN_UNTIL:
         regions_list = [region] if isinstance(region, str) else list(region)
         clauses = [yf.EquityQuery("is-in", ["region", *regions_list])]
         if exch_filter == "NSE":
@@ -1398,21 +1400,18 @@ def _fetch_country_directory_sync(
         for chunk_offset in range(offset, offset + target_limit, 250):
             chunk_size = min(250, offset + target_limit - chunk_offset)
             res = None
-            for attempt in range(2):
-                try:
-                    res = yf.screen(
-                        query,
-                        size=chunk_size,
-                        offset=chunk_offset,
-                        sortField="intradaymarketcap",
-                        sortAsc=False,
-                    )
-                    if res and (res.get("quotes") or []):
-                        break
-                except Exception:
-                    if attempt == 0:
-                        time.sleep(0.35)
-            if not res:
+            try:
+                res = yf.screen(
+                    query,
+                    size=chunk_size,
+                    offset=chunk_offset,
+                    sortField="intradaymarketcap",
+                    sortAsc=False,
+                )
+            except Exception:
+                res = None
+            if not res or not (res.get("quotes") or []):
+                _SCREENER_COOLDOWN_UNTIL = time.monotonic() + 300.0
                 break
             chunk_quotes = res.get("quotes") or []
             total = max(total, int(res.get("total") or 0))
@@ -1604,3 +1603,16 @@ async def fetch_country_directory(
     country_code: str, offset: int = 0, limit: int = 250, exchange: str | None = None
 ) -> dict:
     return await asyncio.to_thread(_fetch_country_directory_sync, country_code, offset, limit, exchange)
+
+
+async def prewarm_catalog_masters() -> None:
+    """Pre-warm NSE, BSE, and US equity master lists in background on server startup."""
+    try:
+        await asyncio.gather(
+            asyncio.to_thread(_get_nse_master_instruments),
+            asyncio.to_thread(_get_bse_master_instruments),
+            asyncio.to_thread(_get_sec_us_instruments),
+            return_exceptions=True,
+        )
+    except Exception:
+        pass

@@ -1,7 +1,10 @@
+import asyncio
+from contextlib import asynccontextmanager
 import logging
 
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -16,6 +19,7 @@ from app.domain.catalog import (
     SUPPORTED_COUNTRIES,
     fetch_country_directory,
     get_instruments_by_country,
+    prewarm_catalog_masters,
     search_instruments,
 )
 from app.domain.models import AssetClass, Instrument
@@ -25,6 +29,13 @@ settings = get_settings()
 _is_prod = settings.engine_env.lower() == "production"
 _logger = logging.getLogger("pretell.security")
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    # Pre-warm NSE/BSE/US master lists in background so first watchlist load is instant
+    asyncio.create_task(prewarm_catalog_masters())
+    yield
+
+
 app = FastAPI(
     title="Pretell Global AI Trading Engine",
     version="0.1.0",
@@ -32,7 +43,10 @@ app = FastAPI(
     docs_url=None if _is_prod else "/docs",
     redoc_url=None if _is_prod else "/redoc",
     openapi_url=None if _is_prod else "/openapi.json",
+    lifespan=_lifespan,
 )
+
+app.add_middleware(GZipMiddleware, minimum_size=800)
 
 app.add_middleware(
     TrustedHostMiddleware,

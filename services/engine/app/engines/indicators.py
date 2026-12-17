@@ -532,6 +532,14 @@ def compute_indicators(
             return None
         return round(float(val), 6)
 
+    def _safe_prev(series: pd.Series) -> float | None:
+        if len(series) < 2:
+            return None
+        val = series.iloc[-2]
+        if pd.isna(val) or np.isinf(val):
+            return None
+        return round(float(val), 6)
+
     def _series_points(series: pd.Series) -> list[dict]:
         pts: list[dict] = []
         for t, v in zip(df["time"], series):
@@ -749,6 +757,117 @@ def compute_indicators(
         ),
     }
 
+    # 5. TradingView Real-Time Predictive Indicators:
+    # (a) LazyBear Squeeze Momentum (BB/Keltner Squeeze + LinReg Momentum)
+    highest_20 = high.rolling(window=20, min_periods=5).max()
+    lowest_20 = low.rolling(window=20, min_periods=5).min()
+    donchian_mid_20 = (highest_20 + lowest_20) / 2.0
+    sqz_basis = (donchian_mid_20 + sma20) / 2.0
+    sqz_mom, _, _ = _compute_linreg_channel(close - sqz_basis, period=20, dev=1.0)
+    last_sqz_mom = _safe_last(sqz_mom)
+    prev_sqz_mom = _safe_prev(sqz_mom)
+    prev_bb_u = _safe_prev(bb_upper)
+    prev_bb_l = _safe_prev(bb_lower)
+    prev_kc_u = _safe_prev(keltner_upper)
+    prev_kc_l = _safe_prev(keltner_lower)
+    was_squeezed = bool(
+        prev_bb_u is not None and prev_bb_l is not None and prev_kc_u is not None and prev_kc_l is not None
+        and prev_bb_l > prev_kc_l and prev_bb_u < prev_kc_u
+    )
+    if keltner_squeeze:
+        squeeze_state = "SQUEEZE_ON"
+    elif was_squeezed and last_sqz_mom is not None and last_sqz_mom > 0:
+        squeeze_state = "FIRED_LONG"
+    elif was_squeezed and last_sqz_mom is not None and last_sqz_mom < 0:
+        squeeze_state = "FIRED_SHORT"
+    elif last_sqz_mom is not None and prev_sqz_mom is not None and last_sqz_mom > 0 and last_sqz_mom > prev_sqz_mom:
+        squeeze_state = "BULLISH_EXPANSION"
+    elif last_sqz_mom is not None and prev_sqz_mom is not None and last_sqz_mom < 0 and last_sqz_mom < prev_sqz_mom:
+        squeeze_state = "BEARISH_EXPANSION"
+    else:
+        squeeze_state = "NORMAL"
+
+    # (b) UT Bot Alerts (ATR(10) * 1.5x Dynamic Trailing Stop Flip)
+    ut_n = len(close)
+    ut_stop = np.full(ut_n, np.nan, dtype=float)
+    ut_dir = np.ones(ut_n, dtype=int)
+    c_np = np.array(close, dtype=float, copy=False)
+    ut_nloss = np.array(atr10 * 1.5, dtype=float, copy=False)
+    for idx in range(1, ut_n):
+        if np.isnan(ut_nloss[idx]):
+            continue
+        prev_s = ut_stop[idx - 1]
+        if np.isnan(prev_s):
+            ut_stop[idx] = c_np[idx] - ut_nloss[idx]
+            ut_dir[idx] = 1
+            continue
+        nl = ut_nloss[idx]
+        if c_np[idx] > prev_s and c_np[idx - 1] > prev_s:
+            ut_stop[idx] = max(prev_s, c_np[idx] - nl)
+        elif c_np[idx] < prev_s and c_np[idx - 1] < prev_s:
+            ut_stop[idx] = min(prev_s, c_np[idx] + nl)
+        elif c_np[idx] > prev_s:
+            ut_stop[idx] = c_np[idx] - nl
+        else:
+            ut_stop[idx] = c_np[idx] + nl
+        ut_dir[idx] = 1 if c_np[idx] >= ut_stop[idx] else -1
+    ut_bot_line = pd.Series(ut_stop, index=close.index)
+    last_ut_stop = _safe_last(ut_bot_line)
+    last_ut_dir = int(ut_dir[-1]) if ut_n > 0 else 1
+    prev_ut_dir = int(ut_dir[-2]) if ut_n > 1 else last_ut_dir
+    ut_bot_flip = (
+        "BUY_FLIP" if last_ut_dir == 1 and prev_ut_dir == -1
+        else "SELL_FLIP" if last_ut_dir == -1 and prev_ut_dir == 1
+        else "UPTREND" if last_ut_dir == 1
+        else "DOWNTREND"
+    )
+
+    # (c) Smart Money Concepts: Market Structure (BOS / CHoCH) on 5-bar Swings
+    smc_high = float(high.iloc[-35:-3].max()) if len(high) >= 12 else swing_high_20
+    smc_low = float(low.iloc[-35:-3].min()) if len(low) >= 12 else swing_low_20
+    if last_close > smc_high:
+        smc_bias = "BULLISH_BOS" if (last_e50 and last_close > last_e50) else "BULLISH_CHOCH"
+    elif last_close < smc_low:
+        smc_bias = "BEARISH_BOS" if (last_e50 and last_close < last_e50) else "BEARISH_CHOCH"
+    else:
+        smc_bias = "RANGE"
+
+    # (d) Volume Profile POC (Point of Control) & Value Area (70% volume)
+    vp_poc = round(last_close, 6)
+    vp_vah = round(swing_high_20, 6)
+    vp_val = round(swing_low_20, 6)
+    try:
+        vp_win = df.tail(min(120, len(df)))
+        p_min = float(vp_win["low"].min())
+        p_max = float(vp_win["high"].max())
+        if p_max > p_min:
+            bins = 24
+            edges = np.linspace(p_min, p_max, bins + 1)
+            typ_p = ((vp_win["high"] + vp_win["low"] + vp_win["close"]) / 3.0).to_numpy(dtype=float)
+            vols = vp_win["volume"].fillna(1.0).clip(lower=1.0).to_numpy(dtype=float)
+            hist_v, _ = np.histogram(typ_p, bins=edges, weights=vols)
+            poc_idx = int(np.argmax(hist_v))
+            vp_poc = round(float((edges[poc_idx] + edges[poc_idx + 1]) / 2.0), 6)
+            total_v = float(hist_v.sum())
+            if total_v > 0:
+                lo_i = hi_i = poc_idx
+                acc_v = float(hist_v[poc_idx])
+                while acc_v < total_v * 0.70 and (lo_i > 0 or hi_i < bins - 1):
+                    left_v = float(hist_v[lo_i - 1]) if lo_i > 0 else -1.0
+                    right_v = float(hist_v[hi_i + 1]) if hi_i < bins - 1 else -1.0
+                    if right_v >= left_v and hi_i < bins - 1:
+                        hi_i += 1
+                        acc_v += right_v
+                    elif lo_i > 0:
+                        lo_i -= 1
+                        acc_v += left_v
+                    else:
+                        break
+                vp_val = round(float(edges[lo_i]), 6)
+                vp_vah = round(float(edges[hi_i + 1]), 6)
+    except Exception:
+        pass
+
     c4_buy_score = sum(1 for c in c4_conditions if c["buy_passed"])
     c4_sell_score = sum(1 for c in c4_conditions if c["sell_passed"])
     raw_c4_signal = (
@@ -831,6 +950,10 @@ def compute_indicators(
         {"name": "Mass Index (25)", "category": "Volatility", "value": f"{last_mass:.1f}" if last_mass is not None else "—", "signal": "Neutral", "explanation": ">27 signals potential reversal bulge"},
         {"name": "Historical Volatility (20)", "category": "Volatility", "value": f"{last_hv20:.1f}%" if last_hv20 is not None else "—", "signal": "Neutral", "explanation": "Annualized 20-bar realized volatility %"},
         {"name": "Camarilla Pivots (L3/H3)", "category": "Levels", "value": f"{cam_l3:.2f} / {cam_h3:.2f}", "signal": "Bullish" if last_close > cam_h3 else "Bearish" if last_close < cam_l3 else "Neutral", "explanation": "Intraday reversal & breakout levels"},
+        {"name": "Squeeze Momentum (LazyBear)", "category": "Predictive", "value": f"{squeeze_state} ({last_sqz_mom:+.2f})" if last_sqz_mom is not None else squeeze_state, "signal": "Bullish" if squeeze_state in ("FIRED_LONG", "BULLISH_EXPANSION") else "Bearish" if squeeze_state in ("FIRED_SHORT", "BEARISH_EXPANSION") else "Neutral", "explanation": "Predicts volatility breakout direction before/as BB leaves Keltner"},
+        {"name": "UT Bot ATR Trailing Flip", "category": "Predictive", "value": f"{ut_bot_flip} ({last_ut_stop:.2f})" if last_ut_stop else ut_bot_flip, "signal": "Bullish" if last_ut_dir == 1 else "Bearish", "explanation": "Real-time ATR(10) 1.5x trend-flip & trailing stop"},
+        {"name": "Market Structure (BOS / CHoCH)", "category": "Smart Money", "value": smc_bias, "signal": "Bullish" if "BULLISH" in smc_bias else "Bearish" if "BEARISH" in smc_bias else "Neutral", "explanation": "Detects institutional Break of Structure & trend reversals"},
+        {"name": "Volume Profile (POC / VA)", "category": "Volume", "value": f"POC {vp_poc:.2f} ({vp_val:.2f}-{vp_vah:.2f})", "signal": "Bullish" if last_close > vp_poc and (vol_ratio or 1.0) >= 1.0 else "Bearish" if last_close < vp_poc and (vol_ratio or 1.0) >= 1.0 else "Neutral", "explanation": "High-volume institutional Point of Control & 70% Value Area"},
     ]
 
     interpretations = {
@@ -941,6 +1064,17 @@ def compute_indicators(
         "hist_signal_count": hist_signal_count,
         "hist_win_rate_pct": hist_win_rate_pct,
         "hist_profit_factor": hist_profit_factor,
+        "squeeze_momentum": last_sqz_mom,
+        "squeeze_state": squeeze_state,
+        "ut_bot_stop": last_ut_stop,
+        "ut_bot_dir": last_ut_dir,
+        "ut_bot_flip": ut_bot_flip,
+        "smc_bias": smc_bias,
+        "smc_swing_high": round(smc_high, 6),
+        "smc_swing_low": round(smc_low, 6),
+        "vp_poc": vp_poc,
+        "vp_vah": vp_vah,
+        "vp_val": vp_val,
     }
 
     return {
@@ -989,6 +1123,7 @@ def compute_indicators(
             "ichimoku_senkou_b": _series_points(ichimoku_senkou_b),
             "donchian_high": _series_points(donchian_high),
             "donchian_low": _series_points(donchian_low),
+            "ut_bot": _series_points(ut_bot_line),
         },
         "oscillators": {
             "rsi14": _series_points(rsi14),
@@ -1035,6 +1170,7 @@ def compute_indicators(
             "bear_power": _series_points(bear_power),
             "hv20": _series_points(hv20),
             "stddev20": _series_points(stddev20),
+            "squeeze_mom": _series_points(sqz_mom),
         },
         "signals": signals[-40:],
         "strong_signals": strong_signals[-30:],
