@@ -61,6 +61,7 @@ import {
   type BacktestResponse,
   type BrokerStatus,
   type CountryOption,
+  type DirectoryResponse,
   engineApi,
   type FxRatesSnapshot,
   generateIdempotencyKey,
@@ -538,6 +539,30 @@ export function TradingTerminal() {
       setLoadingShortTerm(true);
       setEngineError(null);
       setLiveBar(null);
+
+      // Instant 0ms SWR hydration from last cached snapshot while live data fetches
+      if (!forceRefresh && typeof window !== "undefined") {
+        try {
+          const swrRaw = window.localStorage.getItem(`pretell_swr_chart_${symbol}_${tf}`);
+          if (swrRaw) {
+            const swr = JSON.parse(swrRaw) as {
+              quote?: QuoteResponse;
+              series?: MarketSeriesResponse;
+              indicators?: IndicatorsResponse;
+            };
+            if (swr.quote) setQuote(swr.quote);
+            if (swr.series?.bars?.length) {
+              setSeries(swr.series);
+              seriesBarsRef.current = swr.series.bars;
+              setLoadingMarket(false);
+            }
+            if (swr.indicators) setIndicators(swr.indicators);
+          }
+        } catch {
+          // ignore localStorage parse error
+        }
+      }
+
       try {
         // Fast-paint phase: render Quote + Chart + Indicators immediately without waiting for AI/News
         const sessPromise = engineApi.getMarketSession(symbol).catch(() => null);
@@ -562,6 +587,17 @@ export function TradingTerminal() {
         setIndicators(ind);
         setLoadingMarket(false);
         if (q.price !== null) setLimitPrice(String(q.price));
+
+        if (typeof window !== "undefined" && s.bars?.length) {
+          try {
+            window.localStorage.setItem(
+              `pretell_swr_chart_${symbol}_${tf}`,
+              JSON.stringify({ quote: q, series: s, indicators: ind })
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        }
 
         const [sess, stPulse] = await Promise.all([sessPromise, stPromise]);
         if (stPulse) setShortTermPulse(stPulse);
@@ -657,6 +693,33 @@ export function TradingTerminal() {
       })
       .catch(() => { });
 
+    // Instant 0ms watchlist SWR hydration while fresh directory loads in background
+    if (typeof window !== "undefined") {
+      try {
+        const swrDirRaw = window.localStorage.getItem(`pretell_swr_dir_${selectedCountry}`);
+        if (swrDirRaw) {
+          const swrDir = JSON.parse(swrDirRaw) as DirectoryResponse;
+          if (swrDir.instruments?.length) {
+            setInstruments(swrDir.instruments);
+            setDirectoryTotal(swrDir.total);
+            setDirectoryHasMore(swrDir.has_more);
+            setCountryMeta({ total: swrDir.total, hasMore: swrDir.has_more });
+            if (swrDir.initial_quotes?.length) {
+              setWatchlistQuotes((prev) => {
+                const next = { ...prev };
+                for (const q of swrDir.initial_quotes) {
+                  next[q.canonical_symbol] = q;
+                }
+                return next;
+              });
+            }
+          }
+        }
+      } catch {
+        // ignore localStorage error
+      }
+    }
+
     const fetchDir = async (attempt = 0) => {
       try {
         const dir = await engineApi.getCountryDirectory(selectedCountry, 0, 100);
@@ -665,6 +728,13 @@ export function TradingTerminal() {
         setDirectoryTotal(dir.total);
         setDirectoryHasMore(dir.has_more);
         setCountryMeta({ total: dir.total, hasMore: dir.has_more });
+        if (typeof window !== "undefined" && dir.instruments?.length) {
+          try {
+            window.localStorage.setItem(`pretell_swr_dir_${selectedCountry}`, JSON.stringify(dir));
+          } catch {
+            // ignore storage quota errors
+          }
+        }
         if (dir.initial_quotes?.length) {
           setWatchlistQuotes((prev) => {
             const next = { ...prev };

@@ -35,50 +35,64 @@ class MarketDataRouter:
         self._long_history_cache: TTLCache[MarketSeriesResponse] = TTLCache(ttl_seconds=1800)
         self._last_real_quotes: dict[str, tuple[float, QuoteResponse]] = {}
         self._last_real_ohlcv: dict[str, tuple[float, MarketSeriesResponse]] = {}
+        self._inflight_quotes: dict[str, asyncio.Task[QuoteResponse]] = {}
+        self._inflight_ohlcv: dict[str, asyncio.Task[MarketSeriesResponse]] = {}
 
     async def get_quote(self, instrument: Instrument, force_refresh: bool = False) -> QuoteResponse:
         if not force_refresh:
             cached = self._quote_cache.get(instrument.canonical_symbol)
             if cached is not None:
                 return cached
+            existing = self._inflight_quotes.get(instrument.canonical_symbol)
+            if existing is not None:
+                return await existing
 
-        if instrument.asset_class == AssetClass.OPTION and instrument.exchange in ("NFO", "BFO"):
-            from app.engines.options import fetch_live_option_contract_quote
+        async def _load_quote() -> QuoteResponse:
+            if instrument.asset_class == AssetClass.OPTION and instrument.exchange in ("NFO", "BFO"):
+                from app.engines.options import fetch_live_option_contract_quote
 
-            opt_res = await fetch_live_option_contract_quote(instrument)
-            if opt_res.status in (DataStatus.OK, DataStatus.DELAYED) and opt_res.price is not None:
-                self._quote_cache.set(instrument.canonical_symbol, opt_res)
-                self._last_real_quotes[instrument.canonical_symbol] = (time.monotonic(), opt_res)
-            return opt_res
+                opt_res = await fetch_live_option_contract_quote(instrument)
+                if opt_res.status in (DataStatus.OK, DataStatus.DELAYED) and opt_res.price is not None:
+                    self._quote_cache.set(instrument.canonical_symbol, opt_res)
+                    self._last_real_quotes[instrument.canonical_symbol] = (time.monotonic(), opt_res)
+                return opt_res
 
-        errors: list[str] = []
-        rate_limited = False
-        for adapter in self._adapters:
-            if not adapter.supports(instrument):
-                continue
-            res = await adapter.fetch_quote(instrument)
-            if res.status in (DataStatus.OK, DataStatus.DELAYED) and res.price is not None:
-                self._quote_cache.set(instrument.canonical_symbol, res)
-                self._last_real_quotes[instrument.canonical_symbol] = (time.monotonic(), res)
-                return res
-            if res.status == DataStatus.RATE_LIMITED:
-                rate_limited = True
-            errors.append(f"{adapter.provider_name}: {res.error_detail or res.status.value}")
+            errors: list[str] = []
+            rate_limited = False
+            for adapter in self._adapters:
+                if not adapter.supports(instrument):
+                    continue
+                res = await adapter.fetch_quote(instrument)
+                if res.status in (DataStatus.OK, DataStatus.DELAYED) and res.price is not None:
+                    self._quote_cache.set(instrument.canonical_symbol, res)
+                    self._last_real_quotes[instrument.canonical_symbol] = (time.monotonic(), res)
+                    return res
+                if res.status == DataStatus.RATE_LIMITED:
+                    rate_limited = True
+                errors.append(f"{adapter.provider_name}: {res.error_detail or res.status.value}")
 
-        # If temporarily rate-limited, return last known REAL exchange quote up to 120s old marked delayed
-        if rate_limited:
-            stale = self._last_real_quotes.get(instrument.canonical_symbol)
-            if stale and (time.monotonic() - stale[0]) <= 120.0:
-                return stale[1].model_copy(update={"status": DataStatus.DELAYED, "is_delayed": True})
+            # If temporarily rate-limited, return last known REAL exchange quote up to 120s old marked delayed
+            if rate_limited:
+                stale = self._last_real_quotes.get(instrument.canonical_symbol)
+                if stale and (time.monotonic() - stale[0]) <= 120.0:
+                    return stale[1].model_copy(update={"status": DataStatus.DELAYED, "is_delayed": True})
 
-        return QuoteResponse(
-            canonical_symbol=instrument.canonical_symbol,
-            asset_class=instrument.asset_class,
-            currency=instrument.currency,
-            source="router",
-            status=DataStatus.RATE_LIMITED if rate_limited else DataStatus.UNAVAILABLE,
-            error_detail="; ".join(errors) if errors else "No supporting market data adapter",
-        )
+            return QuoteResponse(
+                canonical_symbol=instrument.canonical_symbol,
+                asset_class=instrument.asset_class,
+                currency=instrument.currency,
+                source="router",
+                status=DataStatus.RATE_LIMITED if rate_limited else DataStatus.UNAVAILABLE,
+                error_detail="; ".join(errors) if errors else "No supporting market data adapter",
+            )
+
+        task = asyncio.create_task(_load_quote())
+        self._inflight_quotes[instrument.canonical_symbol] = task
+        try:
+            return await task
+        finally:
+            if self._inflight_quotes.get(instrument.canonical_symbol) is task:
+                self._inflight_quotes.pop(instrument.canonical_symbol, None)
 
     async def get_batch_quotes(self, instruments: list[Instrument]) -> list[QuoteResponse]:
         """Fetch quotes efficiently: uses v7/finance/spark for Yahoo stocks/ETFs in 1 call per 20 symbols."""
@@ -149,34 +163,46 @@ class MarketDataRouter:
             cached = self._ohlcv_cache.get(cache_key)
             if cached is not None:
                 return cached
+            existing = self._inflight_ohlcv.get(cache_key)
+            if existing is not None:
+                return await existing
 
-        errors: list[str] = []
-        rate_limited = False
-        for adapter in self._adapters:
-            if not adapter.supports(instrument):
-                continue
-            res = await adapter.fetch_ohlcv(instrument, timeframe=timeframe, limit=limit)
-            if res.status in (DataStatus.OK, DataStatus.DELAYED) and res.bars:
-                self._ohlcv_cache.set(cache_key, res)
-                self._last_real_ohlcv[cache_key] = (time.monotonic(), res)
-                return res
-            if res.status == DataStatus.RATE_LIMITED:
-                rate_limited = True
-            errors.append(f"{adapter.provider_name}: {res.error_detail or res.status.value}")
+        async def _load_ohlcv() -> MarketSeriesResponse:
+            errors: list[str] = []
+            rate_limited = False
+            for adapter in self._adapters:
+                if not adapter.supports(instrument):
+                    continue
+                res = await adapter.fetch_ohlcv(instrument, timeframe=timeframe, limit=limit)
+                if res.status in (DataStatus.OK, DataStatus.DELAYED) and res.bars:
+                    self._ohlcv_cache.set(cache_key, res)
+                    self._last_real_ohlcv[cache_key] = (time.monotonic(), res)
+                    return res
+                if res.status == DataStatus.RATE_LIMITED:
+                    rate_limited = True
+                errors.append(f"{adapter.provider_name}: {res.error_detail or res.status.value}")
 
-        if rate_limited:
-            stale = self._last_real_ohlcv.get(cache_key)
-            if stale and (time.monotonic() - stale[0]) <= 300.0:
-                return stale[1].model_copy(update={"status": DataStatus.DELAYED, "is_delayed": True})
+            if rate_limited:
+                stale = self._last_real_ohlcv.get(cache_key)
+                if stale and (time.monotonic() - stale[0]) <= 300.0:
+                    return stale[1].model_copy(update={"status": DataStatus.DELAYED, "is_delayed": True})
 
-        return MarketSeriesResponse(
-            canonical_symbol=instrument.canonical_symbol,
-            timeframe=timeframe,
-            source="router",
-            status=DataStatus.RATE_LIMITED if rate_limited else DataStatus.UNAVAILABLE,
-            bars=[],
-            error_detail="; ".join(errors) if errors else "No supporting OHLCV adapter",
-        )
+            return MarketSeriesResponse(
+                canonical_symbol=instrument.canonical_symbol,
+                timeframe=timeframe,
+                source="router",
+                status=DataStatus.RATE_LIMITED if rate_limited else DataStatus.UNAVAILABLE,
+                bars=[],
+                error_detail="; ".join(errors) if errors else "No supporting OHLCV adapter",
+            )
+
+        task = asyncio.create_task(_load_ohlcv())
+        self._inflight_ohlcv[cache_key] = task
+        try:
+            return await task
+        finally:
+            if self._inflight_ohlcv.get(cache_key) is task:
+                self._inflight_ohlcv.pop(cache_key, None)
 
     async def get_long_ohlcv(
         self, instrument: Instrument, period: str = "10y", limit: int = 2600, force_refresh: bool = False
